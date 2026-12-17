@@ -373,6 +373,107 @@ public class ClientesTests(ITestOutputHelper salida)
         finally { Directory.Delete(raiz, true); }
     }
 
+    [Theory]
+    [InlineData("Simplificación Registral CONSTANCIA DEL TRABAJADOR Alta Original para el empleador Fecha Inicio: 21/10/2026 Fecha Cese:", "ALTA", "21 10 2026")]
+    [InlineData("CONSTANCIA DEL TRABAJADOR\nBaja\nFecha Inicio: 01/03/2025 Fecha Cese: 23/10/2026 Situación de baja", "BAJA", "23 10 2026")]
+    [InlineData("CONSTANCIA DEL TRABAJADOR Modificación de Alta Fecha Inicio: 01/03/2025 Fecha de Impresión: 05/10/2026", "MODIFICACION", "05 10 2026")]
+    // Como lo leyó el OCR en una foto: «Inicio» con las dos i leídas como l.
+    [InlineData("CONSTANCIA DEL TRABAJADOR Alta Fecha Inlclo: 02/11/2026", "ALTA", "02 11 2026")]
+    // Sin el tipo debajo del título: la fecha de cese dice que es una baja.
+    [InlineData("CONSTANCIA DEL TRABAJADOR x ; Fecha Cese: 15/10/2026", "BAJA", "15 10 2026")]
+    // Una fecha que no existe no es la de ninguna carpeta.
+    [InlineData("CONSTANCIA DEL TRABAJADOR Baja Fecha Cese: 15/13/2026", "BAJA", null)]
+    public void Lee_el_tipo_y_la_fecha_de_una_constancia(string texto, string tipo, string? fecha)
+    {
+        Assert.Equal((tipo, fecha), Clientes.LeerConstancia(texto)!.Value);
+        Assert.Null(Clientes.LeerConstancia("RECIBO DE HABERES PERIODO 10/2026"));
+    }
+
+    [Fact]
+    public async Task Guarda_aparte_las_altas_y_bajas_firmadas_que_llegan_con_los_recibos()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", conFirmados: false);
+            var firmados = Firmados(cliente);
+            // El estudio ya tiene la carpeta de las bajas de octubre, y está la carpeta de noviembre.
+            var bajas = Directory.CreateDirectory(Path.Combine(Mes(cliente), "BAJAS FIRMADAS OCTUBRE")).FullName;
+            var noviembre = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Mes(cliente))!, "PEREZ JUAN SUELDOS NOVIEMBRE 2026")).FullName;
+            var textos = new Dictionary<string, string>
+            {
+                // El alta de Gómez, con «Inicio» como lo leyó el OCR en una foto real.
+                ["alta gomez.jpeg"] = $"Simplificación Registral CONSTANCIA DEL TRABAJADOR Alta CUIL: {Gomez.Cuil} Fecha Inlclo: 21/10/2026 Fecha Cese:",
+                // La de Ruiz, que empieza a trabajar en noviembre.
+                ["alta ruiz.jpeg"] = $"CONSTANCIA DEL TRABAJADOR Alta CUIL: {Ruiz.Cuil} Fecha Inicio: 02/11/2026",
+                // La baja de López, en dos fotos y sin el CUIL legible: se la encuentra por el nombre.
+                ["IMG_0412.jpeg"] = "CONSTANCIA DEL TRABAJADOR\nBaja Apellido y nombre: LOPEZ ANA CUIL: 2?-3??6789 Fecha Cese: 15/10/2026",
+                ["IMG_0413.jpeg"] = "CONSTANCIA DEL TRABAJADOR\nBaja Apellido y nombre: LOPEZ ANA CUIL: 2?-3??6789 Fecha Cese: 15/10/2026",
+                // La de Rojas, que el estudio ya guardó a mano en la carpeta de las bajas, en otra foto.
+                ["baja rojas.jpeg"] = $"CONSTANCIA DEL TRABAJADOR Baja CUIL: {Rojas.Cuil} Fecha Cese: 10/10/2026",
+                // Y una que no se sabe de quién es.
+                ["constancia.jpeg"] = "CONSTANCIA DEL TRABAJADOR Baja Fecha Cese: 15/10/2026",
+            };
+            // Cada foto con otros bytes: así se ve cuál copió el estudio.
+            foreach (var foto in textos.Keys) File.WriteAllBytes(Path.Combine(firmados, foto), [0xFF, 0xD8, .. System.Text.Encoding.UTF8.GetBytes(foto)]);
+            // Una de las fotos de la baja de López ya la copió el estudio a su carpeta, tal cual, y la de Rojas la guardó
+            // escaneada, en un PDF sin texto que hay que leer: esas dos ya están.
+            File.Copy(Path.Combine(firmados, "IMG_0413.jpeg"), Path.Combine(bajas, "BAJA LOPEZ.jpeg"));
+            Pdf(Path.Combine(bajas, "ESCANEO.pdf"), Array.Empty<(string, double, double)>()); // una hoja, sin texto
+            var aMano = new Dictionary<string, string>
+            {
+                ["BAJA LOPEZ.jpeg"] = textos["IMG_0413.jpeg"],
+                ["ESCANEO.pdf"] = "CONSTANCIA DEL TRABAJADOR Baja Apellido y nombre: ROJAS PABLO Fecha Cese: 10/10/2026",
+            };
+            // La de ARCA tal cual, con su texto, es la sin firmar: no se guarda.
+            Pdf(Path.Combine(firmados, "BAJA ROJAS.pdf"),
+                [("CONSTANCIA DEL TRABAJADOR", 40, 800), ("Baja", 40, 785), ("CUIL:", 40, 700), (Rojas.Cuil, 80, 700), ("Fecha Cese: 10/10/2026", 250, 680)]);
+            LeerImagen leer = (ruta, _, _) => Task.FromResult(new Lectura(textos.GetValueOrDefault(Path.GetFileName(ruta)) ?? aMano[Path.GetFileName(ruta)], Ocr: true));
+            var memoria = new Memoria(Path.Combine(raiz, "memoria.json"));
+            var r = await Clientes.Revisar(cliente, 10, 2026, null, leer, memoria, _ => { }, CancellationToken.None);
+
+            // Cada una con el nombre que le pone el estudio, en la carpeta de las altas y bajas del mes de su fecha: la baja, en
+            // la que ya había; el alta, no en la de las bajas; y la de noviembre, en noviembre. La baja ya estaba.
+            var gomez = Path.Combine(Mes(cliente), "ALTAS Y BAJAS FIRMADAS", "ALTA GOMEZ LUCIA 21 10 2026.pdf");
+            Assert.Equal(
+                [(gomez, false, false),
+                 (Path.Combine(noviembre, "ALTAS Y BAJAS FIRMADAS", "ALTA RUIZ LUIS 02 11 2026.pdf"), false, false),
+                 (Path.Combine(bajas, "BAJA LOPEZ ANA 15 10 2026.pdf"), true, true),
+                 (Path.Combine(bajas, "BAJA ROJAS PABLO 10 10 2026.pdf"), false, true)],
+                r.Constancias.OrderBy(c => c.Archivo).Select(c => (c.Ruta, c.PorNombre, c.EnSuCarpeta)));
+            Assert.Equal(2, r.Constancias.Single(c => c.PorNombre).Hojas.Count);
+            Assert.Contains("constancia.jpeg: es una baja firmada, pero no encontré de quién", r.Avisos);
+            // Ninguna es el recibo de nadie.
+            Assert.All(r.Renglones, x => Assert.Equal(Firma.Falta, x.Firma));
+            Assert.Empty(r.Ilegibles);
+
+            // Se guardan siempre, con las carpetas nuevas antes, y sin el CUIL en las palabras clave: así ninguna revisión
+            // la cuenta como el recibo de esa persona.
+            var plan = Clientes.Planear(r, new HashSet<string>()).Where(e => e.Accion is Accion.AltaOBaja or Accion.Carpeta).ToList();
+            Assert.Equal(2, plan.Count(e => e.Accion == Accion.Carpeta));
+            Assert.Equal(r.Constancias.Where(c => !c.EnSuCarpeta).Select(c => c.Ruta), plan.Where(e => e.Accion == Accion.AltaOBaja).Select(e => e.Ruta));
+            Corregir corregir = _ => Task.FromResult((Convert.FromBase64String(Jpeg), 2, 2));
+            foreach (var e in plan) await Clientes.Escribir(e, r, corregir);
+            using (var doc = PdfDocument.Open(gomez)) Assert.Equal("constancia ALTA", doc.Information.Keywords);
+            Assert.Equal(["BAJA LOPEZ.jpeg", "ESCANEO.pdf"], Directory.GetFiles(bajas).Select(Path.GetFileName).Order());
+
+            // Revisado de nuevo, ya están: no se guarda nada más. Los originales siguen donde estaban.
+            r = await Clientes.Revisar(cliente, 10, 2026, null, leer, memoria, _ => { }, CancellationToken.None);
+            Assert.Equal(4, r.Constancias.Count(c => c.EnSuCarpeta));
+            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>()), e => e.Accion == Accion.AltaOBaja);
+            Assert.All(textos.Keys, foto => Assert.True(File.Exists(Path.Combine(firmados, foto))));
+
+            // Sin el OCR, con una foto nueva en la carpeta de las bajas que todavía no se leyó, no se sabe si la de Rojas ya
+            // está: no se ofrece, y esa foto queda por leer.
+            File.WriteAllBytes(Path.Combine(bajas, "otra.jpeg"), [0xFF, 0xD8, 0x02]);
+            r = await Clientes.Revisar(cliente, 10, 2026, null, null, memoria, _ => { }, CancellationToken.None);
+            Assert.DoesNotContain(r.Constancias, c => c.Empleado == Rojas);
+            Assert.Equal(1, r.PorLeer);
+            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>()), e => e.Accion == Accion.AltaOBaja);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
     [Fact]
     public async Task Una_hoja_con_dos_recibos_cuenta_para_los_dos()
     {
@@ -1476,7 +1577,7 @@ public class ClientesTests(ITestOutputHelper salida)
             Assert.Equal([("PEREZ JUAN", "GOMEZ LUCIA 10 2026.pdf"), ("SOSA ELENA", "VEGA IRENE 10 2026.pdf")],
                 b.Acomodos.Select(a => (Path.GetFileName(a.Cliente), a.Recibo.Archivo)));
             Assert.Single(b.Acomodos[0].Recibo.Hojas); // la foto repetida, una vez
-            Assert.Equal(["constancia.jpeg: es una constancia de ARCA, no un recibo", "nadie.jpeg: no encontré su CUIL en las nóminas de octubre",
+            Assert.Equal(["constancia.jpeg: es un alta firmada, y no se lee su fecha", "nadie.jpeg: no encontré su CUIL en las nóminas de octubre",
                 "sin mes.jpeg: no dice de qué mes es"], b.SinUbicar.Select(u => $"{Path.GetFileName(u.Hoja.Ruta)}: {u.PorQue}"));
 
             // Lo de un solo cliente: su carpeta de firmados, su recibo y sus dos originales.
@@ -1520,6 +1621,48 @@ public class ClientesTests(ITestOutputHelper salida)
             Assert.Equal(antes, File.ReadAllBytes(gomezEnZ));
             Assert.Contains("foto gomez (2).jpeg", Directory.GetFiles(acomodados).Select(Path.GetFileName));
             Assert.Equal(5, lecturas);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact]
+    public async Task Lleva_las_altas_y_bajas_firmadas_bajadas_a_la_carpeta_de_su_mes()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Directory.CreateDirectory(Path.Combine(raiz, "CLIENTES 2026")).FullName;
+            var perez = Cliente(clientes, "PEREZ JUAN", conFirmados: false);
+            // La foto de la baja firmada de López, el recibo de Gómez y la constancia de ARCA sin firmar, con su texto.
+            var descargas = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            var textos = new Dictionary<string, string>
+            {
+                ["baja.jpeg"] = $"CONSTANCIA DEL TRABAJADOR Baja CUIL: {Lopez.Cuil} Fecha Cese: 15/10/2026",
+                ["gomez.jpeg"] = $"CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026",
+            };
+            foreach (var foto in textos.Keys) File.WriteAllBytes(Path.Combine(descargas, foto), [0xFF, 0xD8]);
+            Pdf(Path.Combine(descargas, "constancia.pdf"),
+                [("CONSTANCIA DEL TRABAJADOR", 40, 800), ("Baja", 40, 785), ("CUIL:", 40, 700), (Lopez.Cuil, 80, 700), ("Fecha Cese: 15/10/2026", 250, 680)]);
+            LeerImagen leer = (ruta, _, _) => Task.FromResult(new Lectura(textos[Path.GetFileName(ruta)], Ocr: true));
+            string? RaizDelAnio(int anio) => anio == 2026 ? clientes : null;
+            var b = await Descargas.Revisar(descargas, RaizDelAnio, new DateTime(2026, 11, 15), null, leer, new Memoria(Path.Combine(raiz, "memoria.json")),
+                _ => { }, CancellationToken.None);
+
+            // La baja va aparte, con su nombre, a la carpeta de las altas y bajas de octubre; el recibo, a los firmados.
+            var altas = Path.Combine(Mes(perez), "ALTAS Y BAJAS FIRMADAS");
+            Assert.Equal([Path.Combine(altas, "BAJA LOPEZ ANA 15 10 2026.pdf"), Path.Combine(Mes(perez), "RECIBOS FIRMADOS OCTUBRE", "GOMEZ LUCIA 10 2026.pdf")],
+                b.Acomodos.Select(a => a.Recibo.Ruta));
+            Assert.Equal(["constancia.pdf: es una baja de ARCA sin firmar"], b.SinUbicar.Select(u => $"{Path.GetFileName(u.Hoja.Ruta)}: {u.PorQue}"));
+            var plan = Descargas.Planear(b);
+            Assert.Single(plan, e => e.Accion == Accion.AltaOBaja);
+            Corregir corregir = _ => Task.FromResult((Convert.FromBase64String(Jpeg), 2, 2));
+            foreach (var e in plan) await Descargas.Escribir(e, b, corregir);
+
+            // Sin el CUIL en las palabras clave y con la marca de su hoja. Los dos originales pasaron a «Acomodados», y la sin
+            // firmar quedó donde estaba.
+            using (var doc = PdfDocument.Open(Path.Combine(altas, "BAJA LOPEZ ANA 15 10 2026.pdf"))) Assert.Matches("^constancia BAJA [g-v]{16}$", doc.Information.Keywords);
+            Assert.Equal(["baja.jpeg", "gomez.jpeg"], Directory.GetFiles(Path.Combine(descargas, Descargas.Acomodados)).Select(Path.GetFileName).Order());
+            Assert.Equal(["constancia.pdf"], Directory.GetFiles(descargas).Select(Path.GetFileName));
         }
         finally { Directory.Delete(raiz, true); }
     }
@@ -1751,6 +1894,8 @@ public class ClientesTests(ITestOutputHelper salida)
                 Comparar(c.Caso, "archivos de otro mes", esperado.DeOtroMes, r.OtrosMeses.Select(o => o.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Count());
                 Comparar(c.Caso, "para llevar a su mes", esperado.ASuMes,
                     Clientes.Planear(r, new HashSet<string>(), aSuMes: true).Count(p => p.Accion == Accion.ASuMes));
+                Comparar(c.Caso, "altas y bajas firmadas", esperado.AltasYBajas, plan.Count(p => p.Accion == Accion.AltaOBaja));
+                foreach (var l in r.Constancias) salida.WriteLine($"  {Path.GetFileName(l.Carpeta)}\\{l.Archivo}{(l.EnSuCarpeta ? " (ya estaba)" : "")}");
             }
             if (c.Separar is { } separar)
             {
@@ -1786,6 +1931,6 @@ public class ClientesTests(ITestOutputHelper salida)
     }
 
     record Muestra(string Caso, string Cliente, int Mes, int Anio, EnClientes? Clientes, EnSeparar? Separar);
-    record EnClientes(int? Empleados, int? Faltan, int? PorNombre, int? Corregidos, int? HojasDelConsolidado, int? Iniciales, int? ConsolidadoConIniciales, int? DeOtroMes, int? ASuMes);
+    record EnClientes(int? Empleados, int? Faltan, int? PorNombre, int? Corregidos, int? HojasDelConsolidado, int? Iniciales, int? ConsolidadoConIniciales, int? DeOtroMes, int? ASuMes, int? AltasYBajas);
     record EnSeparar(string Pdf, int? Recibos, int? PorNombre, int? Faltan);
 }

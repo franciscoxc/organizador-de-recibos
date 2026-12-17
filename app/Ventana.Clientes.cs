@@ -1495,6 +1495,11 @@ public partial class Ventana
         foreach (var g in items.Where(e => e.Accion == Accion.ASuMes).GroupBy(e => Path.GetDirectoryName(e.Ruta)!, StringComparer.OrdinalIgnoreCase))
             Grupo(Carpeta, $"{Path.GetFileName(Path.GetDirectoryName(g.Key))} › {Path.GetFileName(g.Key)}", "Se guardarán acá estos recibos, derechos y con más contraste:", g,
                 e => e.Hojas.Count == 1 ? Quien(e) : $"{Quien(e)} ({e.Hojas.Count} hojas)");
+        // Las altas y bajas firmadas, con su nombre entero: Quien les cortaría la fecha («BAJA PEREZ 23 10 2026»).
+        bool PorNombre(Escritura e) => r?.Constancias.Any(c => c.PorNombre && string.Equals(c.Ruta, e.Ruta, StringComparison.OrdinalIgnoreCase)) == true;
+        foreach (var g in items.Where(e => e.Accion == Accion.AltaOBaja).GroupBy(e => Path.GetDirectoryName(e.Ruta)!, StringComparer.OrdinalIgnoreCase))
+            Grupo(Carpeta, $"{Path.GetFileName(Path.GetDirectoryName(g.Key))} › {Path.GetFileName(g.Key)}", "Se guardarán acá, derechas y con más contraste:", g,
+                e => Path.GetFileNameWithoutExtension(e.Ruta) + (e.Hojas.Count > 1 ? $" ({e.Hojas.Count} hojas)" : "") + (PorNombre(e) ? " · encontrada por el nombre, revisar" : ""));
         foreach (var g in items.Where(e => e.Accion == Accion.Iniciales).GroupBy(DondeVa))
             Grupo(Carpeta, g.Key, "Se firmarán con las iniciales del estudio:", g, Quien);
         foreach (var e in items.Where(e => e.Accion == Accion.Consolidado))
@@ -1517,7 +1522,7 @@ public partial class Ventana
     // texto de la lista. Lo arma el mismo código que después lo guarda.
     static Func<Task<List<UIElement>>>? ComoQueda(Revision? r, Escritura e) => e.Accion switch
     {
-        Accion.Corregido or Accion.Consolidado or Accion.ASuMes => async () =>
+        Accion.Corregido or Accion.Consolidado or Accion.ASuMes or Accion.AltaOBaja => async () =>
         {
             // Las hojas sin firmar que van al consolidado se estampan al guardarlo: se muestran ya con las iniciales.
             var estampar = r?.Renglones.Where(x => x.Firma == Firma.Falta).SelectMany(x => x.SinFirmar).ToHashSet() ?? [];
@@ -2204,6 +2209,7 @@ public partial class Ventana
             Cuantos(Accion.Corregido, "1 firmado corregido", "firmados corregidos"),
             Cuantos(Accion.Iniciales, "1 con iniciales", "con iniciales"),
             Cuantos(Accion.ASuMes, "1 llevado a su mes", "llevados a su mes"),
+            Cuantos(Accion.AltaOBaja, "1 alta o baja firmada", "altas y bajas firmadas"),
             Cuantos(Accion.Consolidado, "1 consolidado", "consolidados"),
             Cuantos(Accion.Lista, "1 lista de faltantes", "listas de faltantes"),
             Cuantos(Accion.Carpeta, "1 carpeta nueva", "carpetas nuevas"),

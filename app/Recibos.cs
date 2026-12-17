@@ -228,7 +228,7 @@ public static class Recibos
         $"{Limpiar(SinComa(nombre))} {mes:00} {anio}.pdf";
 
     // Los caracteres que Windows no acepta en un nombre de archivo.
-    static string Limpiar(string s) => string.Concat(s.Where(c => !"\\/:*?\"<>|".Contains(c) && !char.IsControl(c)));
+    internal static string Limpiar(string s) => string.Concat(s.Where(c => !"\\/:*?\"<>|".Contains(c) && !char.IsControl(c)));
 
     internal static IReadOnlyList<Palabra> Palabras(UglyToad.PdfPig.Content.Page p) =>
         p.GetWords().Select(w => new Palabra(w.Text, w.BoundingBox.Left, w.BoundingBox.Bottom, w.BoundingBox.Right, w.BoundingBox.Top)).ToList();

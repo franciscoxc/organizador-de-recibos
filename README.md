@@ -151,6 +151,16 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   dice cuándo se fueron, o por el nombre del archivo («LIQ FINAL …»), y lo dice
   así: «baja el 01/10/2026 · falta la liquidación final firmada». Las constancias
   de ARCA (altas y bajas) nunca cuentan como el recibo de nadie.
+- Las altas, bajas y modificaciones firmadas que el cliente manda con los recibos,
+  en foto o escaneadas, «Guardar» las deja aparte, derechas y con contraste, con el
+  nombre que les pone el estudio («BAJA PEREZ JUAN 23 10 2026.pdf»), en la carpeta
+  de las altas y bajas del mes de su fecha: la que ya tenga ese mes («ALTAS Y BAJAS
+  FIRMADAS», «BAJAS FIRMADAS OCTUBRE»; un alta no va a la de las bajas) o, si no hay
+  ninguna, una «ALTAS Y BAJAS FIRMADAS» nueva. De quién es lo dice el CUIL; si no se
+  lee, el nombre, y entonces queda para revisar. Si el estudio ya la guardó a mano en
+  esa carpeta, la misma foto u otra de la misma constancia, no la guarda otra vez:
+  para saberlo, lee lo que hay ahí (una sola vez). La constancia de ARCA tal cual, con
+  su texto, es la sin firmar: esa no se guarda. El original queda donde está.
 - Si un cliente no mandó ningún recibo firmado, el panel lo avisa y ofrece
   armarlos todos con las iniciales del estudio sobre los recibos originales. Es
   un último recurso, para cuando ya no hay tiempo de volver a pedirlos: cada uno
@@ -228,8 +238,12 @@ círculo la vuelve a mirar.
 - Aparecen solo los clientes con recibos encontrados. Al tocar uno, el panel
   muestra sus recibos por mes, cada uno con el nombre con que se guardará y su
   vista previa, derecha y con contraste.
+- Las altas, bajas y modificaciones firmadas van aparte, como en Clientes: a la
+  carpeta de las altas y bajas del mes de su fecha, con el nombre que les pone el
+  estudio. El panel cuenta cada cosa por lo que es («2 recibos y 1 baja»).
 - Lo que no se sabe de quién es (no se lee el CUIL, no dice el mes, es una
-  constancia de ARCA, una nómina o un listado con varios empleados) aparece en
+  constancia de ARCA sin firmar o una firmada sin fecha legible, una nómina o un
+  listado con varios empleados) aparece en
   «REVISAR», con su vista previa y el motivo, y queda en la carpeta como está. De un archivo de varias hojas sin ningún recibo
   (un extracto, una factura) dice solo eso: «ningún recibo identificado en 170
   hojas».

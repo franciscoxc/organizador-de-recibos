@@ -248,6 +248,18 @@ public partial class Ventana
         if (panelDeDescargas && muestra != Muestra.Nada && !guardando) CerrarPanel();
     }
 
+    /// <summary>Lo que se guarda, contado por lo que es: «2 recibos», «1 recibo y 1 baja», «3 recibos, 1 alta y 2 bajas».</summary>
+    static string QueSon(IReadOnlyCollection<Acomodo> cuales)
+    {
+        string Cuantos(string? tipo, string uno, string varios) => cuales.Count(a => a.Recibo.Constancia == tipo) is var n and > 0 ? $"{n} {(n == 1 ? uno : varios)}" : "";
+        var partes = new[]
+        {
+            Cuantos(null, "recibo", "recibos"), Cuantos("ALTA", "alta", "altas"), Cuantos("BAJA", "baja", "bajas"),
+            Cuantos("MODIFICACION", "modificación", "modificaciones"),
+        }.Where(p => p.Length > 0).ToList();
+        return partes.Count <= 1 ? string.Concat(partes) : $"{string.Join(", ", partes.SkipLast(1))} y {partes[^1]}";
+    }
+
     // «octubre», «octubre y septiembre», «octubre, septiembre y agosto»: los más nuevos primero.
     static string DeQueMeses(IEnumerable<Acomodo> cuales)
     {
@@ -272,7 +284,7 @@ public partial class Ventana
             var nuevos = suyos.Where(a => !a.Recibo.EnSuCarpeta).ToList();
             var ya = suyos.Count - nuevos.Count;
             texto = nuevos.Count == 0 ? (ya == 1 ? "ya estaba en su carpeta" : "ya estaban en su carpeta")
-                : $"{(nuevos.Count == 1 ? "1 recibo" : $"{nuevos.Count} recibos")} de {DeQueMeses(nuevos)}" + (ya > 0 ? $" · {ya} ya {(ya == 1 ? "estaba" : "estaban")}" : "");
+                : $"{QueSon(nuevos)} de {DeQueMeses(nuevos)}" + (ya > 0 ? $" · {ya} ya {(ya == 1 ? "estaba" : "estaban")}" : "");
             (glifo, color) = nuevos.Count > 0 ? (Tilde, Verde) : (Tilde, null);
         }
         // La marca pasa a su forma con un rebote chico, solo cuando cambia: la lista se repinta cada pocos segundos.
@@ -295,7 +307,7 @@ public partial class Ventana
         var clientes = nuevos.Select(a => a.Cliente).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var revisar = b.SinUbicar.Select(u => u.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var (texto, icono, verde, amarillo) =
-            nuevos.Count > 0 ? ($"{(nuevos.Count == 1 ? "1 recibo" : $"{nuevos.Count} recibos")} para guardar en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}", Tilde, true, false)
+            nuevos.Count > 0 ? ($"{QueSon(nuevos)} para guardar en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}", Tilde, true, false)
             : b.Completos.Count > 0 ? ("Ya estaban en su carpeta: los originales pasarán a «Acomodados»", Tilde, false, false)
             : revisar > 0 ? (revisar == 1 ? "1 archivo para revisar" : $"{revisar} archivos para revisar", Pregunta, false, true)
             : (leyendo ? "Leyendo la carpeta…" : "Nada para acomodar", Raya, false, false);
@@ -364,11 +376,11 @@ public partial class Ventana
             return;
         }
         var suyos = b.Acomodos.Where(a => a.Cliente.Equals(f.Ruta, StringComparison.OrdinalIgnoreCase)).ToList();
-        var nuevos = suyos.Count(a => !a.Recibo.EnSuCarpeta);
-        var ya = suyos.Count - nuevos;
+        var nuevos = suyos.Where(a => !a.Recibo.EnSuCarpeta).ToList();
+        var ya = suyos.Count - nuevos.Count;
         var resumen = string.Join(" · ", new[]
         {
-            nuevos == 0 ? "" : nuevos == 1 ? "1 recibo para guardar" : $"{nuevos} recibos para guardar",
+            nuevos.Count == 0 ? "" : $"{QueSon(nuevos)} para guardar",
             ya == 0 ? "" : ya == 1 ? "1 ya estaba en su carpeta" : $"{ya} ya estaban en su carpeta",
         }.Where(t => t.Length > 0));
         var seccion = new StackPanel();
@@ -377,16 +389,20 @@ public partial class Ventana
             foreach (var mes in suyos.GroupBy(a => (a.Recibo.Anio, a.Recibo.Mes)).OrderByDescending(m => m.Key))
             {
                 lista.Add(Seccion($"{Clientes.NombreMes(mes.Key.Mes)} {mes.Key.Anio}"));
-                var carpeta = Path.GetFileName(mes.First().Recibo.Carpeta);
-                lista.Add(Nota(mes.All(a => a.Recibo.EnSuCarpeta) ? $"Ya estaban en «{carpeta}»: no se guarda nada, y sus originales pasarán a «Acomodados»."
-                    : $"Se guardarán en «{carpeta}», derechos y con más contraste:"));
-                foreach (var a in mes)
+                // Los recibos van a los firmados y las altas y bajas a su carpeta: una nota por carpeta, los recibos primero.
+                foreach (var enCarpeta in mes.GroupBy(a => a.Recibo.Carpeta, StringComparer.OrdinalIgnoreCase).OrderBy(c => c.First().Recibo.Constancia is not null))
                 {
-                    var l = a.Recibo;
-                    var texto = Path.GetFileNameWithoutExtension(l.Archivo) + (l.Hojas.Count > 1 ? $" ({l.Hojas.Count} hojas)" : "") + (l.EnSuCarpeta ? " · ya estaba en su carpeta" : "");
-                    var (linea, marca, t) = LineaPlan(texto, l.Ruta!);
-                    lista.Add(ConPrevia(linea, ComoQueda(null, new(Accion.ASuMes, l.Ruta!, l.Empleado, l.Hojas)), tooltip: "Ver cómo va a quedar", aire: 0));
-                    if (!l.EnSuCarpeta) lineasDescarga[l.Ruta!] = (marca, t);
+                    var carpeta = Path.GetFileName(enCarpeta.Key);
+                    lista.Add(Nota(enCarpeta.All(a => a.Recibo.EnSuCarpeta) ? $"Ya estaban en «{carpeta}»: no se guarda nada, y sus originales pasarán a «Acomodados»."
+                        : $"Se guardarán en «{carpeta}», {(enCarpeta.First().Recibo.Constancia is null ? "derechos" : "derechas")} y con más contraste:"));
+                    foreach (var a in enCarpeta)
+                    {
+                        var l = a.Recibo;
+                        var texto = Path.GetFileNameWithoutExtension(l.Archivo) + (l.Hojas.Count > 1 ? $" ({l.Hojas.Count} hojas)" : "") + (l.EnSuCarpeta ? " · ya estaba en su carpeta" : "");
+                        var (linea, marca, t) = LineaPlan(texto, l.Ruta!);
+                        lista.Add(ConPrevia(linea, ComoQueda(null, new(Accion.ASuMes, l.Ruta!, l.Empleado, l.Hojas)), tooltip: "Ver cómo va a quedar", aire: 0));
+                        if (!l.EnSuCarpeta) lineasDescarga[l.Ruta!] = (marca, t);
+                    }
                 }
             }
             lista.Add(seccion);
@@ -411,7 +427,7 @@ public partial class Ventana
         if (turno != turnoPlanDescarga || elegida != f || muestra != Muestra.Cliente || !panelDeDescargas) return;
         destino.Children.Clear();
         var marcas = new Dictionary<Escritura, (TextBlock Marca, TextBlock Texto)>();
-        foreach (var e in suyo.Where(e => e.Accion == Accion.ASuMes))
+        foreach (var e in suyo.Where(e => e.Accion is Accion.ASuMes or Accion.AltaOBaja))
             if (lineasDescarga.TryGetValue(e.Ruta, out var linea)) marcas[e] = linea;
         var resto = suyo.Where(e => !marcas.ContainsKey(e)).ToList();
         if (resto.Count > 0)
@@ -466,12 +482,13 @@ public partial class Ventana
             Luego(2200, () => { if (!guardando) guardarDescargasTexto.Text = TextoGuardarDescargas; });
             return;
         }
-        var recibos = nuevo.Count(e => e.Accion == Accion.ASuMes);
+        var van = nuevo.Where(e => e.Accion is Accion.ASuMes or Accion.AltaOBaja).Select(e => e.Ruta).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var recibos = b.Acomodos.Where(a => a.Recibo.Ruta is { } ruta && van.Contains(ruta)).ToList();
         var originales = nuevo.Count(e => e.Accion == Accion.Acomodar);
-        var clientes = nuevo.Where(e => e.Accion == Accion.ASuMes).Select(ClienteDe).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        var clientes = recibos.Select(a => a.Cliente).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var partes = new[]
         {
-            recibos == 0 ? "" : $"{(recibos == 1 ? "1 recibo" : $"{recibos} recibos")} en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}",
+            recibos.Count == 0 ? "" : $"{QueSon(recibos)} en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}",
             originales == 0 ? "" : originales == 1 ? "1 original a «Acomodados»" : $"{originales} originales a «Acomodados»",
         }.Where(t => t.Length > 0);
         var marcas = new Dictionary<Escritura, (TextBlock Marca, TextBlock Texto)>();
