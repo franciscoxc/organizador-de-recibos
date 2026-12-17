@@ -90,7 +90,10 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
 
 - El mes se elige con las flechas. Para cada cliente, la app busca sola la
   carpeta de ese mes, la nómina (aunque venga partida en varios PDF) y la carpeta
-  de los firmados.
+  de los firmados. La del mes puede nombrar el año («SUELDOS OCTUBRE 2026», «10
+  2026») o no («10 OCTUBRE», «PEREZ SUELDOS NOVIEMBRE»): entonces el año es el de
+  la carpeta de arriba, «LIQUIDACIONES DE SUELDOS 2026» o una del año adentro de
+  ella.
 - Lee los firmados que llegan como foto o escaneados con un OCR que viene
   adentro de la app, sin instalar nada. Primero hace una lectura rápida de todo,
   así ya se puede empezar a trabajar; después vuelve sobre las hojas en las que
@@ -133,7 +136,9 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   clientes en ese mes: al abrirlo, cada cliente muestra el suyo; el de ojo cerrado
   no se lee ni se cuenta, y al cerrar el de la barra se va de la lista. Al lado
   dice cuántos hay ocultos, y abriéndolo de nuevo se los vuelve a mostrar. Cada
-  mes tiene su lista.
+  mes tiene su lista. Los que no tienen carpeta del mes (casi siempre, clientes
+  cuyos sueldos no lleva el estudio) se ocultan solos: con el ojo abierto se ven
+  con su raya gris, y el día que aparece la carpeta vuelven a la lista.
 - Al tocar un cliente, a la derecha se abre un panel con sus empleados y los
   archivos en los que no encontró a nadie de la nómina (una baja, un DNI, una foto
   ilegible). Se abre también mientras se lo está leyendo, y dice por dónde va.
@@ -149,17 +154,20 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
 - Si un cliente no mandó ningún recibo firmado, el panel lo avisa y ofrece
   armarlos todos con las iniciales del estudio sobre los recibos originales. Es
   un último recurso, para cuando ya no hay tiempo de volver a pedirlos: cada uno
-  se puede mirar antes de guardar, y en la lista quedan como «con iniciales».
+  se puede mirar antes de guardar, van al consolidado como los demás, y en la
+  lista quedan como «con iniciales».
 - Lo leído se recuerda: la segunda revisión lee solo lo nuevo. Y lo que ya pasó
   por la lectura a fondo no se vuelve a intentar, tampoco en una copia del mismo
   archivo con otro nombre.
 - Las nóminas leídas también quedan guardadas en esa PC, para las tres pestañas.
   Si el estudio cambia una (otra fecha de modificación u otro tamaño) o agrega
   otra, se lee de nuevo.
-- La carpeta de los clientes se elige una sola vez y queda guardada en esa PC. Si
-  su ruta nombra el año, al pasar a otro año la app busca la del año nuevo. Para
-  elegir otra, la carpetita de la barra del mes; al pasar por encima dice cuál se
-  está usando.
+- La carpeta de los clientes se elige una sola vez y queda guardada en esa PC.
+  Puede ser la de un grupo («A PERSONAS FISICAS 2026») o la de más arriba del
+  estudio: la app baja sola por las carpetas que nombran el año del mes elegido y
+  junta a todos, personas físicas y jurídicas. Si la ruta elegida nombra el año,
+  al pasar a otro año la app busca la del año nuevo. Para elegir otra, la
+  carpetita de la barra del mes; al pasar por encima dice cuál se está usando.
 
 Nada se escribe en las carpetas de los clientes sin permiso. «Guardar» abre en el
 panel de la derecha la lista exacta de lo que va a guardar y espera un segundo
@@ -179,7 +187,9 @@ clic:
   firmados.
 - El consolidado, `CLIENTE RECIBOS FIRMADOS MM AAAA.pdf`: todos los recibos que
   firmaron los empleados, en un PDF, derechos y con contraste (un PDF hecho en la
-  computadora va tal cual). Las copias con iniciales no van. Una hoja con dos
+  computadora va tal cual). Las copias con iniciales también van, marcadas por
+  dentro: la revisión siguiente las sigue contando «con iniciales», y si después
+  llega el firmado, se suma al final. Una hoja con dos
   recibos va una sola vez, y un escaneo, con sus hojas en el orden en que vino.
   Si ya existe y tiene a todos, no se toca. Si le falta alguien (una foto que
   llegó después), se completa: sus hojas quedan como estaban y lo que faltaba va

@@ -28,6 +28,63 @@ public class ClientesTests(ITestOutputHelper salida)
     [InlineData("SUELDOS OCTUBRE 2025", 10, false)]
     public void Reconoce_la_carpeta_del_mes(string carpeta, int mes, bool es) => Assert.Equal(es, Clientes.EsDelMes(carpeta, mes, 2026));
 
+    // Las carpetas del mes que no dicen el año: lo dice LIQUIDACIONES, o una carpeta del año adentro de ella.
+    [Fact]
+    public void Encuentra_la_carpeta_del_mes_sin_el_anio()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string Crear(string ruta) => Directory.CreateDirectory(Path.Combine(raiz, ruta)).FullName;
+            const string Liq = @"4. SUELDOS Y CARGAS SOCIALES\1  LIQUIDACIONES DE SUELDOS 2026";
+            var octubre = Crear($@"PEREZ\{Liq}\10 OCTUBRE");
+            var noviembre = Crear($@"PEREZ\{Liq}\PEREZ SUELDOS NOVIEMBRE");
+            Crear($@"PEREZ\{Liq}\12 DICIEMBRE");
+            var diciembre = Crear($@"PEREZ\{Liq}\SUELDOS DICIEMBRE 2026");
+            Crear($@"PEREZ\{Liq}\09 SEPTIEMBRE 2026\ALTA MAYO"); // adentro de un mes no se busca otro
+            string perez = Path.Combine(raiz, "PEREZ");
+            Assert.Equal(octubre, Clientes.CarpetaDelMes(perez, 10, 2026));
+            Assert.Equal(noviembre, Clientes.CarpetaDelMes(perez, 11, 2026));
+            Assert.Equal(diciembre, Clientes.CarpetaDelMes(perez, 12, 2026)); // la que dice el año, primero
+            Assert.Null(Clientes.CarpetaDelMes(perez, 10, 2025));
+            Assert.Null(Clientes.CarpetaDelMes(perez, 5, 2026));
+
+            // Por año: la de 2025 está primero y no es la de 2026.
+            Crear(@"GOMEZ SA\1. SUELDOS Y CARGAS SOCIALES\1  LIQUIDACIONES DE SUELDOS 2026\2025\11 NOVIEMBRE");
+            var porAnio = Crear(@"GOMEZ SA\1. SUELDOS Y CARGAS SOCIALES\1  LIQUIDACIONES DE SUELDOS 2026\2026\11 NOVIEMBRE");
+            Assert.Equal(porAnio, Clientes.CarpetaDelMes(Path.Combine(raiz, "GOMEZ SA"), 11, 2026));
+
+            // En «MAYO SUELDOS NOVIEMBRE», Mayo es el cliente: el mes es el último que nombra.
+            var deMayo = Crear($@"MAYO\{Liq}\MAYO SUELDOS NOVIEMBRE");
+            Assert.Equal(deMayo, Clientes.CarpetaDelMes(Path.Combine(raiz, "MAYO"), 11, 2026));
+            Assert.Null(Clientes.CarpetaDelMes(Path.Combine(raiz, "MAYO"), 5, 2026));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Con la carpeta de más arriba elegida, los clientes de las que los agrupan por año: personas físicas y jurídicas juntas.
+    [Fact]
+    public void Junta_los_clientes_de_las_carpetas_del_anio()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            string Cliente(string ruta) => Directory.CreateDirectory(Path.Combine(raiz, ruta, @"4. SUELDOS Y CARGAS SOCIALES\1  LIQUIDACIONES DE SUELDOS")).Parent!.Parent!.FullName;
+            var perez = Cliente(@"0 - ESTUDIO 2026\A FISICAS 2026\PEREZ JUAN");
+            var gomez = Cliente(@"0 - ESTUDIO 2026\B JURIDICAS 2026\GOMEZ SA");
+            Cliente(@"0 - ESTUDIO 2026\C BAJAS DE CLIENTES\ROJAS PABLO"); // no nombra el año: las bajas no están
+            var antes = Cliente(@"0 - ESTUDIO 2025\A FISICAS 2025\PEREZ JUAN");
+            Cliente(@"2 - SUELDOS VIEJOS\1. PEREZ JUAN (USAR LA OTRA)");
+            // Una carpeta con SUELDOS pero sin LIQUIDACIONES no es un cliente: no tiene dónde buscar el mes.
+            Directory.CreateDirectory(Path.Combine(raiz, @"1 ARCHIVO 2026\01- SISTEMA\SUELDOS"));
+            Assert.Equal([gomez, perez], Clientes.ConSueldos(raiz, 2026));
+            Assert.Equal([antes], Clientes.ConSueldos(raiz, 2025));
+            // Elegida la de un grupo, como hasta ahora: sus clientes.
+            Assert.Equal([perez], Clientes.ConSueldos(Path.Combine(raiz, @"0 - ESTUDIO 2026\A FISICAS 2026"), 2026));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
     // La ruta del estudio no está en el código: es la que se eligió en cada PC, llevada al año del mes elegido.
     [Fact]
     public void La_carpeta_de_otro_anio()
@@ -392,7 +449,7 @@ public class ClientesTests(ITestOutputHelper salida)
         try
         {
             var cliente = Cliente(raiz, "PEREZ JUAN", conFirmados: true);
-            Assert.Equal([cliente], Clientes.ConSueldos(raiz));
+            Assert.Equal([cliente], Clientes.ConSueldos(raiz, 2026));
 
             var r = await Clientes.Revisar(cliente, 10, 2026, null, Leer, memoria, _ => { }, CancellationToken.None);
             Assert.Empty(r.Avisos);
@@ -423,7 +480,7 @@ public class ClientesTests(ITestOutputHelper salida)
                 (Accion.Corregido, "GOMEZ LUCIA 10 2026.pdf"),
                 (Accion.Corregido, "ROJAS PABLO 10 2026.pdf"), // encontrado solo por el nombre: se guarda igual
                 (Accion.Iniciales, "LOPEZ ANA 10 2026.pdf"), // Ruiz no tiene recibo sin firmar: no hay sobre qué estampar
-                (Accion.Consolidado, "PEREZ JUAN RECIBOS FIRMADOS 10 2026.pdf"), // los dos firmados, sin la de las iniciales
+                (Accion.Consolidado, "PEREZ JUAN RECIBOS FIRMADOS 10 2026.pdf"), // los dos firmados y la de las iniciales
                 (Accion.Lista, "FALTAN RECIBOS FIRMADOS 10 2026.txt"),
             ], plan.Select(e => (e.Accion, Path.GetFileName(e.Ruta))));
             // Todo va a los firmados: el PDF sin firmar de todos juntos es el que el estudio le manda al cliente, y no se
@@ -444,9 +501,12 @@ public class ClientesTests(ITestOutputHelper salida)
             using (var d = PdfDocument.Open(plan[0].Ruta)) Assert.Equal(1, d.NumberOfPages);
             using (var d = PdfDocument.Open(plan.Single(e => e.Accion == Accion.Consolidado).Ruta))
             {
-                Assert.Equal(2, d.NumberOfPages);
+                Assert.Equal(3, d.NumberOfPages);
                 Assert.Contains($"CUIL {Gomez.Cuil}", Palabras(d.GetPage(1)));
                 Assert.Contains($"POR NOMBRE {Rojas.Cuil}", Palabras(d.GetPage(2)));
+                // La de López, estampada en el mismo guardado y marcada: la revisión de abajo no la cuenta como firmada.
+                Assert.Contains($"INICIALES {Lopez.Cuil}", Palabras(d.GetPage(3)));
+                Assert.Contains("L.A.", Palabras(d.GetPage(3)));
             }
 
             // Si mientras tanto apareció el archivo, falla en vez de pisarlo.
@@ -703,6 +763,25 @@ public class ClientesTests(ITestOutputHelper salida)
         {
             Directory.Delete(raiz, true);
         }
+    }
+
+    // Los PDF sin firmar copiados tal cual a los firmados no son el firmado de nadie: así estaba un cliente el 17/12/2026, y
+    // la app daba a todos por firmados.
+    [Fact]
+    public async Task Una_copia_del_sin_firmar_entre_los_firmados_no_cuenta()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", conFirmados: false);
+            File.Copy(Path.Combine(Mes(cliente), "PEREZ JUAN RECIBOS 10 2026.PDF"), Path.Combine(Firmados(cliente), "PEREZ JUAN RECIBOS 10 2026.PDF"));
+            var r = await Clientes.Revisar(cliente, 10, 2026, null, Leer, new Memoria(Path.Combine(raiz, "memoria.json")), _ => { }, CancellationToken.None);
+            Assert.All(r.Renglones, x => Assert.Equal(Firma.Falta, x.Firma));
+            Assert.Contains("PEREZ JUAN RECIBOS 10 2026.PDF: es una copia del recibo sin firmar, no cuenta como firmado", r.Avisos);
+            // Y sin firmados, se puede usar el último recurso.
+            Assert.True(Clientes.NoMandoNada(r));
+        }
+        finally { Directory.Delete(raiz, true); }
     }
 
     [Fact]
@@ -1600,7 +1679,7 @@ public class ClientesTests(ITestOutputHelper salida)
         var memoria = new Memoria(Path.Combine(Path.GetTempPath(), "prueba-clientes-memoria-v6.json"));
         var reloj = System.Diagnostics.Stopwatch.StartNew();
         var revisiones = new List<Revision>();
-        foreach (var cliente in Clientes.ConSueldos(raiz))
+        foreach (var cliente in Clientes.ConSueldos(raiz, 2026))
             revisiones.Add(await Clientes.Revisar(cliente, 10, 2026, ocr, rapido, memoria, _ => { }, CancellationToken.None, WindowsOcr.Huella));
         salida.WriteLine($"primera pasada: {reloj.Elapsed.TotalSeconds:0} s");
         reloj.Restart();
@@ -1608,7 +1687,7 @@ public class ClientesTests(ITestOutputHelper salida)
         foreach (var r in revisiones) dificiles += await Clientes.Profundizar(r, aFondo, memoria, _ => { }, CancellationToken.None, WindowsOcr.Huella);
         salida.WriteLine($"segunda pasada: {dificiles} hojas difíciles en {reloj.Elapsed.TotalSeconds:0} s");
         memoria.Guardar();
-        foreach (var cliente in Clientes.ConSueldos(raiz))
+        foreach (var cliente in Clientes.ConSueldos(raiz, 2026))
         {
             var r = await Clientes.Revisar(cliente, 10, 2026, ocr, rapido, memoria, _ => { }, CancellationToken.None, WindowsOcr.Huella);
             var fotos = r.Renglones.SelectMany(x => x.Firmado).Count(h => h.Lectura.Ocr);
@@ -1654,14 +1733,21 @@ public class ClientesTests(ITestOutputHelper salida)
                 if (await Clientes.Profundizar(r, aFondo, memoria, _ => { }, CancellationToken.None, WindowsOcr.Huella) > 0)
                     r = await Clientes.Revisar(cliente, c.Mes, c.Anio, ocr, rapido, memoria, _ => { }, CancellationToken.None, WindowsOcr.Huella);
                 var plan = Clientes.Planear(r, new HashSet<string>());
+                // Cuántos de la nómina: cero si no encontró la carpeta del mes o la nómina.
+                Comparar(c.Caso, "empleados", esperado.Empleados, r.Renglones.Count);
                 Comparar(c.Caso, "faltan", esperado.Faltan, r.Faltan);
                 Comparar(c.Caso, "por nombre", esperado.PorNombre, r.Renglones.Count(x => x.Firma == Firma.PorNombre));
                 Comparar(c.Caso, "corregidos", esperado.Corregidos, plan.Count(p => p.Accion == Accion.Corregido));
                 Comparar(c.Caso, "hojas del consolidado", esperado.HojasDelConsolidado,
                     plan.FirstOrDefault(p => p.Accion == Accion.Consolidado)?.Hojas.Count ?? 0);
-                // El último recurso, con las iniciales del estudio para todos los que no tienen el firmado.
-                Comparar(c.Caso, "con iniciales", esperado.Iniciales,
-                    Clientes.Planear(r, r.Renglones.Select(x => x.Empleado.Cuil).ToHashSet()).Count(p => p.Accion == Accion.Iniciales));
+                // El último recurso, con las iniciales del estudio para todos los que no tienen el firmado: van también al
+                // consolidado.
+                var conTodas = Clientes.Planear(r, r.Renglones.Select(x => x.Empleado.Cuil).ToHashSet());
+                // Y que cada hoja se pueda estampar, en memoria: sin el espacio de la firma, fallaría recién al guardar.
+                foreach (var h in conTodas.Where(p => p.Accion == Accion.Iniciales).SelectMany(p => p.Hojas)) Clientes.ConIniciales(h);
+                Comparar(c.Caso, "con iniciales", esperado.Iniciales, conTodas.Count(p => p.Accion == Accion.Iniciales));
+                Comparar(c.Caso, "hojas del consolidado con iniciales", esperado.ConsolidadoConIniciales,
+                    conTodas.FirstOrDefault(p => p.Accion == Accion.Consolidado)?.Hojas.Count ?? 0);
                 Comparar(c.Caso, "archivos de otro mes", esperado.DeOtroMes, r.OtrosMeses.Select(o => o.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Count());
                 Comparar(c.Caso, "para llevar a su mes", esperado.ASuMes,
                     Clientes.Planear(r, new HashSet<string>(), aSuMes: true).Count(p => p.Accion == Accion.ASuMes));
@@ -1685,7 +1771,21 @@ public class ClientesTests(ITestOutputHelper salida)
         Assert.True(fallas.Count == 0, string.Join("\n", fallas));
     }
 
+    // El árbol de carpetas del estudio desde la de más arriba, sin archivos (la carpeta «esqueleto-datos» al lado del
+    // proyecto, que no va al git porque son los nombres de los clientes): los que no tienen carpeta de noviembre de 2026, y
+    // que se ocultan solos, tienen que ser los de su lista, escrita a mano. Sin la carpeta, pasa vacía.
+    [Fact]
+    public void Reconoce_las_carpetas_del_mes_del_estudio()
+    {
+        var raiz = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../esqueleto-datos"));
+        var lista = Path.Combine(raiz, "sin-carpeta-11-2026.txt");
+        if (!File.Exists(lista)) return;
+        var sinCarpeta = Clientes.ConSueldos(raiz, 2026)
+            .Where(c => Clientes.CarpetaDelMes(c, 11, 2026) is null).Select(c => Path.GetFileName(c)!).Order(StringComparer.Ordinal);
+        Assert.Equal(File.ReadAllLines(lista).Where(l => l.Length > 0).Order(StringComparer.Ordinal), sinCarpeta);
+    }
+
     record Muestra(string Caso, string Cliente, int Mes, int Anio, EnClientes? Clientes, EnSeparar? Separar);
-    record EnClientes(int? Faltan, int? PorNombre, int? Corregidos, int? HojasDelConsolidado, int? Iniciales, int? DeOtroMes, int? ASuMes);
+    record EnClientes(int? Empleados, int? Faltan, int? PorNombre, int? Corregidos, int? HojasDelConsolidado, int? Iniciales, int? ConsolidadoConIniciales, int? DeOtroMes, int? ASuMes);
     record EnSeparar(string Pdf, int? Recibos, int? PorNombre, int? Faltan);
 }

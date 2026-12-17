@@ -62,6 +62,9 @@ public partial class Ventana
     // Los clientes ocultos del mes, por el nombre de su carpeta: no se leen ni cuentan. Van en un archivo por mes, al lado
     // de la memoria de lecturas pero aparte: esa se borra para releer todo con el OCR, y la lista no se tiene que ir con ella.
     readonly HashSet<string> ocultos = new(StringComparer.OrdinalIgnoreCase);
+    // Los que no tienen carpeta del mes se ocultan solos, por su ruta y sin guardarlo: casi todos son clientes cuyos sueldos
+    // no lleva el estudio, con la estructura copiada de otro. Si la carpeta aparece, la próxima revisión ya los muestra.
+    readonly HashSet<string> sinCarpeta = new(StringComparer.OrdinalIgnoreCase);
     bool viendoOjos, resumenListo; // el ojo de la barra está abierto; la primera pasada terminó y hay resumen del mes
     // Los que la primera pasada todavía no leyó: si se vuelve a mostrar uno de esos, lo lee ella cuando le toque.
     readonly HashSet<string> porRevisar = new(StringComparer.OrdinalIgnoreCase);
@@ -70,7 +73,7 @@ public partial class Ventana
     const string GlifoOjo = "\uE890";
     static string OcultosFile(int mes, int anio) =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName, $"ocultos-{anio}-{mes:00}.txt");
-    bool EsOculto(FilaCliente f) => ocultos.Contains(f.Nombre);
+    bool EsOculto(FilaCliente f) => ocultos.Contains(f.Nombre) || sinCarpeta.Contains(f.Ruta);
     bool SeVe(FilaCliente f) => viendoOjos || !EsOculto(f); // con el ojo de la barra abierto se ven todos
     // Lo que se guarda: el de todos los clientes (el botón de abajo) y el del cliente elegido (su panel).
     List<(FilaCliente Fila, Escritura E, TextBlock Marca, TextBlock Texto)> plan = [], planCliente = [];
@@ -577,6 +580,7 @@ public partial class Ventana
         viendoOjos = resumenListo = false;
         porRevisar.Clear();
         ocultos.Clear();
+        sinCarpeta.Clear();
         try { ocultos.UnionWith(File.ReadAllLines(OcultosFile(mes, anio)).Select(l => l.Trim()).Where(l => l.Length > 0)); }
         catch { } // ese mes no tiene ocultos
         PintarOjoBarra(animar: false);
@@ -619,11 +623,19 @@ public partial class Ventana
         await PrepararLector();
         try
         {
-            var clientes = await Task.Run(() => Clientes.ConSueldos(raiz), corte);
+            // Los que no tienen carpeta del mes, antes de armar la lista: así no aparecen para irse enseguida.
+            var (clientes, sinMes) = await Task.Run(() =>
+            {
+                var todos = Clientes.ConSueldos(raiz, anio);
+                return (todos, todos.Where(c => Clientes.CarpetaDelMes(c, mes, anio) is null).ToList());
+            }, corte);
             if (g != generacionClientes) return;
+            sinCarpeta.UnionWith(sinMes);
             EsconderIcono();
             foreach (var (ruta, i) in clientes.Select((c, i) => (c, i))) AgregarFila(ruta, i);
-            porRevisar.UnionWith(clientes);
+            // Ya están revisados: sin carpeta no hay nada que leer, y con el ojo abierto se ven con su raya.
+            foreach (var ruta in sinMes) ResolverCliente(porCliente[ruta], new Revision(Path.GetFileName(ruta), mes, anio, null, null, null, [], [], []));
+            porRevisar.UnionWith(clientes.Except(sinMes));
             PintarOjoBarra(animar: false);
             Acomodar();
             // El carril rápido: primero todos sin OCR, que es un instante por cliente. Lo que ya está leído, o no hay que
@@ -640,7 +652,7 @@ public partial class Ventana
                 var fila = porCliente[ruta];
                 porRevisar.Remove(ruta);
                 if (EsOculto(fila)) continue; // oculto: no se lee
-                EstadoClientes($"{++vistos} de {clientes.Count(c => !ocultos.Contains(Path.GetFileName(c)))} · {fila.Nombre}");
+                EstadoClientes($"{++vistos} de {porCliente.Values.Count(f => !EsOculto(f))} · {fila.Nombre}");
                 leyendo = fila;
                 // Con la huella también acá: a lo leído antes de que existiera se le saca, y las copias se reconocen.
                 var rapida = await Task.Run(() => Clientes.Revisar(ruta, mes, anio, ocr, null, mem, _ => { }, corte, Huella), corte);
@@ -1285,7 +1297,7 @@ public partial class Ventana
         var titulo = new TextBlock { Text = "No mandó ningún recibo firmado", FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
         titulo.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
         var texto = Nota("Si ya no hay tiempo de volver a pedirlos, se pueden armar con las iniciales de cada empleado sobre su recibo original. " +
-                         "Es un último recurso: en la lista quedan como «con iniciales», no como firmados por el empleado.");
+                         "Es un último recurso: van al consolidado como los demás, pero en la lista quedan como «con iniciales», no como firmados por el empleado.");
         const string Todos = "Firmar todos con iniciales";
         var boton = new Button { Content = Todos, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 6, 0, 0), IsEnabled = f.Dificiles == 0 };
         if (f.Dificiles > 0) boton.ToolTip = "Todavía se están leyendo hojas difíciles de este cliente";
@@ -1507,8 +1519,11 @@ public partial class Ventana
     {
         Accion.Corregido or Accion.Consolidado or Accion.ASuMes => async () =>
         {
+            // Las hojas sin firmar que van al consolidado se estampan al guardarlo: se muestran ya con las iniciales.
+            var estampar = r?.Renglones.Where(x => x.Firma == Firma.Falta).SelectMany(x => x.SinFirmar).ToHashSet() ?? [];
             var lista = new List<UIElement>();
-            foreach (var h in e.Hojas.Take(3)) lista.Add(Imagen(DesdeJpeg(await Task.Run(() => ComoSeGuarda(h)))));
+            foreach (var h in e.Hojas.Take(3))
+                lista.Add(Imagen(estampar.Contains(h) ? await Task.Run(() => HojaConIniciales(h)) : DesdeJpeg(await Task.Run(() => ComoSeGuarda(h)))));
             return lista;
         },
         Accion.Iniciales => async () => [Imagen(await Task.Run(() => RecorteDeLaFirma(e.Hojas[0])), () => AbrirConIniciales(e.Hojas[0]), maxAlto: 220)],
@@ -1737,6 +1752,14 @@ public partial class Ventana
         Process.Start(new ProcessStartInfo(archivo) { UseShellExecute = true });
     }
 
+    static BitmapSource HojaConIniciales(Hallazgo h)
+    {
+        var p = Pdfium.Dibujar(Clientes.ConIniciales(h).Pdf, 0, 220, 2400);
+        var b = BitmapSource.Create(p.Ancho, p.Alto, 96, 96, PixelFormats.Bgra32, null, p.Pixeles, p.Ancho * 4);
+        b.Freeze();
+        return b;
+    }
+
     // La zona de la firma de la hoja ya con las iniciales: el rótulo y lo de encima, con aire a los costados.
     static BitmapSource RecorteDeLaFirma(Hallazgo h)
     {
@@ -1900,7 +1923,8 @@ public partial class Ventana
         // En amarillo sin que falte ninguna firma: lo único que tienen son recibos de otro mes entre los firmados.
         var soloDeOtroMes = activos.Where(f => f.Grupo == 1).All(f => f.Revision is { Faltan: 0, Firmados: not null });
         var (texto, icono, color) = porCliente.Count == 0 ? ("No hay clientes con sueldos", Alerta, 0)
-            : activos.Count == 0 ? ("Todos los clientes están ocultos", Raya, 3)
+            // Si los ocultó todos la falta de carpeta, el mes todavía no empezó: eso es lo que dice el renglón de abajo.
+            : activos.Count == 0 && porCliente.Values.Any(f => ocultos.Contains(f.Nombre)) ? ("Todos los clientes están ocultos", Raya, 3)
             // Un mes sin carpetas (todavía no empezó, o se eligió otro sin querer) no es «Todos OK»: no se revisó nada.
             : activos.All(f => f.Grupo == 3) ? ($"Nada para revisar en {Clientes.NombreMes(mesElegido).ToLowerInvariant()}", Raya, 3)
             : faltanClientes == 0 && valor < 0.5 ? ("Todos OK", Tilde, 2)
@@ -1957,7 +1981,12 @@ public partial class Ventana
     {
         var oculto = EsOculto(f);
         Tachar(f.OjoRaya, oculto, animar);
-        f.Ojo.ToolTip = oculto ? "Oculto en este mes: tocalo para volver a mostrarlo" : "Ocultarlo en este mes: no se lee ni se cuenta";
+        // El que se oculta solo no se puede volver a mostrar: sin carpeta del mes no hay nada que revisar.
+        var solo = sinCarpeta.Contains(f.Ruta);
+        f.Ojo.IsEnabled = !solo;
+        ToolTipService.SetShowOnDisabled(f.Ojo, true);
+        f.Ojo.ToolTip = solo ? $"Sin carpeta de {Clientes.NombreMes(mesElegido).ToLowerInvariant()}: se oculta solo"
+            : oculto ? "Oculto en este mes: tocalo para volver a mostrarlo" : "Ocultarlo en este mes: no se lee ni se cuenta";
         AutomationProperties.SetName(f.Ojo, $"{(oculto ? "Mostrar" : "Ocultar")} {f.Nombre}");
         if (!animar)
         {

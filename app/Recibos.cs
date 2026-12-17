@@ -568,6 +568,8 @@ public static class Recibos
             foreach (var anio in Regex.Matches(nombre, @"(?<!\d)(?:19|20)\d{2}").Select(m => int.Parse(m.Value)).Distinct())
                 for (var mes = 1; mes <= 12; mes++)
                     if (Clientes.EsDelMes(nombre, mes, anio)) yield return (c, mes, anio.ToString());
+            // «10 OCTUBRE» adentro de «LIQUIDACIONES DE SUELDOS 2026»: el año lo dice la de arriba.
+            if (Clientes.MesSinAnio(c) is { } sinAnio) yield return (c, sinAnio.Mes, sinAnio.Anio.ToString());
         }
     }
 

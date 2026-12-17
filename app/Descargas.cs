@@ -40,7 +40,7 @@ public static class Descargas
         if (Indices.TryGetValue((raiz, mes, anio), out var ya)) return ya;
         avisar($"Buscando las nóminas de {Clientes.NombreMes(mes).ToLowerInvariant()} de todos los clientes…");
         var lista = new List<(string, string, Nomina)>();
-        foreach (var cliente in Clientes.ConSueldos(raiz))
+        foreach (var cliente in Clientes.ConSueldos(raiz, anio))
         {
             corte.ThrowIfCancellationRequested();
             if (Clientes.CarpetaDelMes(cliente, mes, anio) is not { } carpetaMes) continue;
@@ -78,7 +78,12 @@ public static class Descargas
     // La suma de los bytes de cada archivo, por ruta, tamaño y fecha: comparar es leerlos, y la carpeta se revisa cada pocos
     // segundos mientras se leen las fotos.
     static readonly ConcurrentDictionary<(string, long, DateTime), string> Sumas = new();
-    static string Suma(FileInfo f) => Sumas.GetOrAdd((f.FullName.ToUpperInvariant(), f.Length, f.LastWriteTimeUtc), _ => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f.FullName))));
+    // De a pedazos: entero en memoria, un PDF de 333 MB (hay uno así en un cliente) pesaba en una PC de 4 GB.
+    internal static string Suma(FileInfo f) => Sumas.GetOrAdd((f.FullName.ToUpperInvariant(), f.Length, f.LastWriteTimeUtc), _ =>
+    {
+        using var datos = File.OpenRead(f.FullName);
+        return Convert.ToHexString(SHA256.HashData(datos));
+    });
 
     // Si ese mismo archivo (los mismos bytes, con cualquier nombre) ya está en la carpeta del mes del cliente: la foto bajada
     // de nuevo que ya se había guardado a mano, con su nombre de WhatsApp. Solo se leen los del mismo tamaño.
