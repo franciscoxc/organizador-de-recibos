@@ -172,6 +172,10 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   dice cuándo se fueron, o por el nombre del archivo («LIQ FINAL …»), y lo dice
   así: «baja el 01/10/2026 · falta la liquidación final firmada». Las constancias
   de ARCA (altas y bajas) nunca cuentan como el recibo de nadie.
+- Si la liquidación final firmada ya está guardada con las bajas firmadas del mes
+  («BAJAS FIRMADAS\LIQ FINAL 01 11 2026 PEREZ.pdf»), cuenta como firmada: la app la
+  reconoce por el nombre del archivo, con cualquier palabra del nombre de quien se
+  fue, y la deja donde está, sin sumarla al PDF de los firmados.
 - Las altas, bajas y modificaciones firmadas que el cliente manda con los recibos,
   en foto o escaneadas, «Guardar» las deja aparte, derechas y con contraste, con el
   nombre que les pone el estudio («BAJA PEREZ JUAN 23 10 2026.pdf»), en la carpeta

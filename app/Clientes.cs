@@ -30,7 +30,8 @@ public delegate Task<string?> SacarHuella(string ruta, int hoja);
 // La versión que se guarda de una foto o de una hoja escaneada: girada, derecha y con contraste, en JPEG.
 public delegate Task<(byte[] Jpeg, int Ancho, int Alto)> Corregir(Hallazgo h);
 
-public enum Firma { Falta, Firmado, PorNombre, ConIniciales }
+// EnBajas: se fue en el mes y su liquidación final firmada está con las bajas firmadas (ver Revisar); no falta.
+public enum Firma { Falta, Firmado, PorNombre, ConIniciales, EnBajas }
 
 // Baja: si se fue en el mes, la fecha de cese («01/10/2026»), o vacío si se sabe que se fue pero no cuándo. Su recibo
 // del mes es la liquidación final, que también tiene que volver firmada. Alta: la fecha de inicio de la constancia de su
@@ -867,6 +868,27 @@ public static class Clientes
                 : Firma.Firmado;
             return new Renglon(x, firma, hs, sinFirmar[x.Cuil], bajas.GetValueOrDefault(x.Cuil), altas.GetValueOrDefault(x.Cuil));
         }).ToList();
+        // La liquidación final firmada que el estudio guardó con las bajas («BAJAS FIRMADAS\LIQ FINAL 01 11 2026 PEREZ.pdf»):
+        // escaneada no tiene texto, así que se reconoce por el nombre del archivo, como la sin firmar: es de quien se fue en el
+        // mes y tiene más palabras de su nombre en el archivo que cualquier otro que se fue (si empatan, de nadie). Solo cuenta:
+        // no se lee, no se junta ni se mueve. Sin esto, un cliente con las cuatro guardadas ahí seguía en «faltan 4 firmas»
+        // (noviembre de 2026).
+        var conLasBajas = Subcarpetas(carpetaMes).Where(c => Regex.IsMatch(Normal(Path.GetFileName(c)), @"\bBAJ") && Contiene(c, "FIRMAD") && !EsDeFirmados(c))
+            .SelectMany(Archivos).Select(f => Normal(Path.GetFileNameWithoutExtension(f.Name)))
+            .Where(n => Regex.IsMatch(n, @"\bLIQ(UIDACION)?\b\.?\s*FINAL")).ToList();
+        static IEnumerable<string> Palabras(string s) => Regex.Matches(Normal(s), @"\p{L}{3,}").Select(m => m.Value);
+        var enBajas = new HashSet<string>();
+        foreach (var n in conLasBajas)
+        {
+            var delArchivo = Palabras(n).ToHashSet();
+            // ponytail-keep: cualquier palabra del nombre, no la primera. La nómina de ARCA pone a unos con el apellido primero
+            // y a otros al final («LUCIA GOMEZ»): tomando la primera como apellido, de cuatro liquidaciones finales de
+            // noviembre de 2026 se reconocía una.
+            var quienes = renglones.Where(x => x.Baja is not null).Select(x => (x, Cuantas: Palabras(x.Empleado.Nombre).Count(delArchivo.Contains)))
+                .Where(t => t.Cuantas > 0).OrderByDescending(t => t.Cuantas).ToList();
+            if (quienes.Count == 1 || quienes.Count > 1 && quienes[0].Cuantas > quienes[1].Cuantas) enBajas.Add(quienes[0].x.Empleado.Cuil);
+        }
+        renglones = [.. renglones.Select(x => x.Firma == Firma.Falta && enBajas.Contains(x.Empleado.Cuil) ? x with { Firma = Firma.EnBajas } : x)];
         var (otros, llevar) = await DeOtrosMeses(cliente, mes, anio, ajenos, empleados, renglones, empleador, ocr, corte);
         var constancias = await Firmadas(cliente, mes, anio, carpetaMes, firmadas, renglones, empleador, archivos.Where(f => !EnFirmados(f)).ToList(), avisos,
             (f, falta) =>

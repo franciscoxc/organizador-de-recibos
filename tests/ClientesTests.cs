@@ -345,8 +345,16 @@ public class ClientesTests(ITestOutputHelper salida)
                  ("Fecha Inicio: 01/01/2026", 40, 680), ("Fecha Cese: 15/10/2026", 250, 680)]);
             // Ruiz, solo con su liquidación final sin firmar: se reconoce por el nombre del archivo.
             Pdf(Path.Combine(bajas, "LIQ FINAL RUIZ 20 10 2026.PDF"), Recibo(Ruiz));
+            // La liquidación final firmada de López, escaneada, con las bajas firmadas: cuenta por el nombre del archivo, con
+            // cualquier palabra de su nombre (la nómina no siempre pone el apellido primero). La baja firmada de Ruiz no es su
+            // liquidación final.
+            var firmadas = Directory.CreateDirectory(Path.Combine(Mes(cliente), "BAJAS FIRMADAS")).FullName;
+            Pdf(Path.Combine(firmadas, "LIQ FINAL 15 10 2026 ANA.pdf"), [("escaneada", 40, 800)]);
+            Pdf(Path.Combine(firmadas, "BAJA RUIZ 20 10 2026.pdf"), [("escaneada", 40, 800)]);
             var r = await Clientes.Revisar(cliente, 10, 2026, null, null, new Memoria(Path.Combine(raiz, "memoria.json")), _ => { }, CancellationToken.None);
             Assert.Equal([null, null, "15/10/2026", "20/10/2026"], r.Renglones.Select(x => x.Baja));
+            Assert.Equal(Firma.EnBajas, r.Renglones[2].Firma);
+            Assert.DoesNotContain(Lopez.Cuil, Clientes.Lista(r));
             // La constancia no es el recibo de nadie, y la lista dice qué falta de los que se fueron.
             Assert.Equal(Firma.Falta, r.Renglones[3].Firma);
             Assert.Contains($"CUIL {Ruiz.Cuil} · baja el 20/10/2026: falta la liquidación final firmada", Clientes.Lista(r));
