@@ -12,7 +12,8 @@ public record Palabra(string Texto, double Izq, double Abajo, double Der, double
 
 public record Hoja(string Empleador, string Nombre, int Mes, string Anio, Palabra? Firma);
 
-public record Empleado(string Cuil, string Nombre);
+// Modalidad: la de contrato que declara la nómina (8 es la común; ver Planilla), o null si no se leyó.
+public record Empleado(string Cuil, string Nombre, int? Modalidad = null);
 
 // La nómina de la declaración jurada de AFIP (F.931): quiénes tienen que tener recibo ese mes.
 // Cuit: el del empleador, del encabezado (ver CuitDelEmpleador), o null si no se lee.
@@ -163,7 +164,17 @@ public static class Recibos
             var i = Enumerable.Range(0, columnas.Count).MinBy(k => Math.Abs(columnas[k].Centro - centro));
             if (Math.Abs(columnas[i].Centro - centro) < paso / 2) nombres[i].Add(texto);
         }
-        var empleados = columnas.Select((c, i) => new Empleado(c.Cuil, EnRenglones(nombres[i]))).ToList();
+        // La modalidad de contrato, en su fila y en la columna de cada uno, como los nombres: los regularizados por el PER
+        // (704 a 706) no van en el certificado de la ART (ver Planilla).
+        var modalidades = new int?[columnas.Count];
+        if (ws.FirstOrDefault(w => Igual(w.Texto, "Modalidad")) is { } fila)
+            foreach (var w in ws.Where(w => Math.Abs(w.CentroY - fila.CentroY) < 4 && w.Izq > fila.Der && Regex.IsMatch(w.Texto, @"^\d{1,3}$")))
+            {
+                var centro = (w.Izq + w.Der) / 2;
+                var i = columnas.Count == 0 ? -1 : Enumerable.Range(0, columnas.Count).MinBy(k => Math.Abs(columnas[k].Centro - centro));
+                if (i >= 0 && Math.Abs(columnas[i].Centro - centro) < paso / 2) modalidades[i] = int.Parse(w.Texto);
+            }
+        var empleados = columnas.Select((c, i) => new Empleado(c.Cuil, EnRenglones(nombres[i]), modalidades[i])).ToList();
         return (int.Parse(m.Groups[1].Value), m.Groups[2].Value, empleados);
     }
 

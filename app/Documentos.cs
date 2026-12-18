@@ -117,20 +117,21 @@ public static class Documentos
         var cual = art.Aseguradora is { } esta ? $"{esta}, " : "";
         if (antes?.Art is not { } previa)
         {
-            avisos.Add(new($"ART: {cual}{Pct(nueva)}.", "", Gravedad.Ninguna));
+            avisos.Add(new($"ART de {mes}: {cual}{Pct(nueva)}.", "", Gravedad.Ninguna));
             return (avisos, null);
         }
         var mesAntes = MesDe(antes);
         if (previa.Sin)
         {
-            avisos.Add(new($"ART: {cual}{Pct(nueva)}. En {mesAntes} no tenía.", "", Gravedad.Ninguna));
+            avisos.Add(new($"ART de {mes}: {cual}{Pct(nueva)}. En {mesAntes} no tenía.", "", Gravedad.Ninguna));
             return (avisos, null);
         }
         var cambio = previa.Aseguradora is { } vieja && art.Aseguradora is { } nuevaArt && !string.Equals(vieja, nuevaArt, StringComparison.OrdinalIgnoreCase);
         if (cambio) avisos.Add(new($"Cambió de ART: de {previa.Aseguradora} en {mesAntes} a {art.Aseguradora} en {mes}.", "cambió de ART", Gravedad.Atencion));
         if (previa.Alicuota is not { } antesPct || antesPct == nueva)
         {
-            if (!cambio) avisos.Add(new($"ART: {cual}{Pct(nueva)}, la misma de {mesAntes}.", "", Gravedad.Ninguna));
+            // «La misma de octubre» se leía como que la constancia era la de octubre, y que faltaba la del mes (18/12/2026).
+            if (!cambio) avisos.Add(new($"ART de {mes}: {cual}{Pct(nueva)}, igual que en {mesAntes}.", "", Gravedad.Ninguna));
             return (avisos, null);
         }
         var diferencia = conArt is > 0 ? Math.Round((nueva - antesPct) / 100 * conArt.Value) : (decimal?)null;

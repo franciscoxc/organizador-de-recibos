@@ -42,7 +42,7 @@ public partial class Ventana
     string tecleado = ""; // lo que se escribió para saltar a un cliente
     DateTime ultimaTecla;
     // Lo que muestra el panel de la derecha, y el cliente elegido cuando muestra uno.
-    enum Muestra { Nada, Cliente, Guardar }
+    enum Muestra { Nada, Cliente, Guardar, Planilla }
     Muestra muestra;
     FilaCliente? elegida;
     int mesElegido, anioElegido, generacionClientes, esperaMes, faltanClientes;
@@ -157,10 +157,17 @@ public partial class Ventana
             if (muestra == Muestra.Guardar) CerrarPanel();
             else await AbrirGuardar();
         };
+        planilla.Click += async (_, _) =>
+        {
+            if (muestra == Muestra.Planilla) CerrarPanel();
+            else await AbrirPlanilla();
+        };
+        Hundir(planilla, 0.96);
         guardarNo.Click += (_, _) => CerrarPanel();
         guardarSi.Click += async (_, _) =>
         {
-            if (panelDeDescargas) await GuardarDescargas(planDescargas, deUnCliente: false);
+            if (muestra == Muestra.Planilla) await GuardarPlanilla();
+            else if (panelDeDescargas) await GuardarDescargas(planDescargas, deUnCliente: false);
             else await Guardar(plan, deUnCliente: false);
         };
         guardarCliente.Click += async (_, _) =>
@@ -1183,7 +1190,8 @@ public partial class Ventana
         var r = f.Revision!;
         var mes = Clientes.NombreMes(r.Mes);
         var seccion = paraGuardar = new StackPanel();
-        var art = new StackPanel { ClipToBounds = true }; // lo llena ArtDelCliente
+        var art = new StackPanel { ClipToBounds = true }; // lo llena ArtDelCliente, abajo de todo
+        var alertaArt = new StackPanel { ClipToBounds = true }; // y esta, arriba, si hay algo grave
         ranuras.Clear();
         iconosPlan.Clear();
         lineasOtroMes.Clear();
@@ -1197,7 +1205,7 @@ public partial class Ventana
             // Lo de otro mes va arriba de todo: es un aviso, y explica por qué a alguno le falta el suyo.
             if (r.OtrosMeses.Count > 0) lista.Add(RecuadroMalUbicados(f, r));
             if (Clientes.NoMandoNada(r)) lista.Add(UltimoRecurso(f));
-            lista.Add(art);
+            lista.Add(alertaArt);
             if (r.Nomina is not null) lista.Add(Seccion("Empleados"));
             if (r.CarpetaMes is null) lista.Add(Nota($"No encontré la carpeta de {mes.ToLowerInvariant()} adentro de la de sueldos."));
             else if (r.Nomina is null) lista.Add(Nota("No encontré la nómina de AFIP del mes: un PDF con «NOMINA» en el nombre."));
@@ -1214,9 +1222,9 @@ public partial class Ventana
                     lista.Add(ConPrevia(TextoEnlace($"No encontré a nadie de la nómina en {Path.GetFileName(g.Key)}"), Hojas(g.ToList())));
             }
             foreach (var a in r.Avisos.Take(4)) lista.Add(Nota($"⚠ {a}"));
-            if (r.Nomina is null) return;
             // Lo que se guarda de cada empleado va como un ícono en su renglón; acá, solo lo que no es de nadie.
-            lista.Add(seccion);
+            if (r.Nomina is not null) lista.Add(seccion);
+            lista.Add(art);
         });
         pieGuardar.Visibility = Visibility.Collapsed;
         pieCliente.Visibility = Visibility.Visible;
@@ -1227,23 +1235,97 @@ public partial class Ventana
         guardarCliente.Visibility = Visibility.Collapsed;
         AbrirPanel(Muestra.Cliente);
         _ = PlanDelCliente(f, seccion);
-        _ = ArtDelCliente(f, art);
+        _ = ArtDelCliente(f, art, alertaArt);
     }
 
-    // La ART del mes, arriba de los empleados: la constancia contra la del mes anterior y contra el F931 (ver Documentos.DelMes).
-    // Se lee aparte, de la carpeta del mes y de las dos anteriores; cuando está, entra creciendo y lo de abajo corre a hacerle
-    // lugar. Sin nada de la ART en el mes, no aparece.
-    async Task ArtDelCliente(FilaCliente f, StackPanel caja)
+    bool artAbierto; // el acordeón de la ART queda como se lo dejó, de un cliente al otro
+
+    // La ART del mes en un acordeón abajo de todo (pedido el 18/12/2026): la constancia contra la del mes
+    // anterior y contra el F931 (ver Documentos.DelMes) y, en los clientes de InfoControl, el certificado de cobertura contra
+    // la nómina (ver Cobertura). Cerrado dice lo más importante en su color; lo que hay que mirar se avisa también arriba,
+    // donde antes iba la sección entera: abajo de una nómina larga no se ve. Se lee aparte, de la carpeta del mes y de las dos
+    // anteriores; cuando está, entra creciendo. Sin nada de la ART, no aparece.
+    async Task ArtDelCliente(FilaCliente f, StackPanel caja, StackPanel alerta)
     {
         var r = f.Revision!;
         if (r.CarpetaMes is not { } carpetaMes) return;
+        var (raiz, clientes) = (raizActual, porCliente.Keys.ToList());
         (List<AvisoArt> Avisos, string? ParaElCliente) art;
-        try { art = await Task.Run(() => Documentos.DelCliente(f.Ruta, carpetaMes, r.Mes, r.Anio, r.Nomina?.Cuit)); }
+        try
+        {
+            art = await Task.Run(() =>
+            {
+                var a = Documentos.DelCliente(f.Ruta, carpetaMes, r.Mes, r.Anio, r.Nomina?.Cuit);
+                a.Avisos.AddRange(Cobertura(f.Ruta, r, raiz, clientes));
+                return a;
+            });
+        }
         catch { return; } // la unidad del estudio que se cortó: el panel queda sin lo de la ART
         if (art.Avisos.Count == 0 || elegida != f || f.Revision != r || muestra != Muestra.Cliente || panelDeDescargas) return;
-        // Entra cerrada y transparente: el alto de lo de adentro se sabe después de una pasada de diseño, y sin esto se veía
-        // un cuadro entero antes de empezar a crecer.
-        var contenido = new StackPanel { Children = { Seccion("ART"), AvisosArt(art.Avisos, art.ParaElCliente, sangria: 0) } };
+        var peor = art.Avisos.MaxBy(a => a.Gravedad)!;
+        var resumen = peor.Corto is { Length: > 0 } corto ? corto : Regex.Replace(art.Avisos[0].Texto, @"^ART de \p{L}+: ", "").TrimEnd('.');
+
+        var detalle = AvisosArt(art.Avisos, art.ParaElCliente, sangria: 0);
+        var cuerpo = new StackPanel { ClipToBounds = true, Height = artAbierto ? double.NaN : 0, Children = { detalle } };
+        var giro = new RotateTransform(artAbierto ? 180 : 0);
+        var titulo = Seccion("ART");
+        titulo.Margin = new(0);
+        var dice = new TextBlock { Text = resumen, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new(12, 0, 8, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+        dice.SetResourceReference(TextBlock.ForegroundProperty, ColorArt(peor.Gravedad));
+        var flecha = new TextBlock { Text = "\uE70D", FontFamily = (FontFamily)FindResource("Iconos"), FontSize = 10, RenderTransform = giro, RenderTransformOrigin = new(0.5, 0.5), VerticalAlignment = VerticalAlignment.Center };
+        flecha.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorTertiaryBrush");
+        Grid.SetColumn(dice, 1);
+        Grid.SetColumn(flecha, 2);
+        var fondo = new Border
+        {
+            CornerRadius = new(6), Padding = new(8, 7, 8, 7), Background = Brushes.Transparent,
+            Child = new Grid { ColumnDefinitions = { new() { Width = GridLength.Auto }, new(), new() { Width = GridLength.Auto } }, Children = { titulo, dice, flecha } },
+        };
+        var cabeza = new Button { Style = (Style)FindResource("Llano"), Content = fondo, HorizontalContentAlignment = HorizontalAlignment.Stretch, Margin = new(-8, 8, -8, 0) };
+        // Al pasar por encima se ilumina, como los botones sutiles de Windows 11.
+        cabeza.MouseEnter += (_, _) => fondo.SetResourceReference(Border.BackgroundProperty, "SubtleFillColorSecondaryBrush");
+        cabeza.MouseLeave += (_, _) => fondo.Background = Brushes.Transparent;
+        AutomationProperties.SetName(cabeza, $"ART: {resumen}");
+        Hundir(cabeza, 0.98);
+        // Con «desde» el resorte arranca quieto: solo si no está en viaje, para que un segundo clic a mitad de camino dé la
+        // vuelta con la velocidad que traía.
+        var enViaje = false;
+        void Abrir(bool abrir)
+        {
+            artAbierto = abrir;
+            Resorte.Animar((giro, "giro"), abrir ? 180 : 0, v => giro.Angle = v, desde: enViaje ? null : giro.Angle, rigidez: 420);
+            Resorte.Animar((cuerpo, "alto"), abrir ? detalle.DesiredSize.Height : 0, v => cuerpo.Height = Math.Max(0, v),
+                desde: enViaje ? null : double.IsNaN(cuerpo.Height) ? cuerpo.ActualHeight : cuerpo.Height, rigidez: 260,
+                alLlegar: () => { enViaje = false; if (abrir) cuerpo.Height = double.NaN; });
+            enViaje = true;
+        }
+        cabeza.Click += (_, _) => Abrir(!artAbierto);
+        if (peor.Gravedad >= Gravedad.Atencion)
+        {
+            var aviso = new TextBlock { Text = $"⚠ ART: {resumen}. El detalle, abajo de todo.", FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 4, 0, 4) };
+            aviso.SetResourceReference(TextBlock.ForegroundProperty, ColorArt(peor.Gravedad));
+            var ir = new Button { Style = (Style)FindResource("Llano"), Content = aviso, HorizontalContentAlignment = HorizontalAlignment.Left };
+            AutomationProperties.SetName(ir, $"ART: {resumen}. Ver el detalle");
+            Hundir(ir, 0.98);
+            // Lleva hasta el acordeón y lo abre: el panel baja hasta su final mientras crece.
+            ir.Click += (_, _) =>
+            {
+                if (!artAbierto) Abrir(true);
+                var v = panelDesplazar;
+                var final = caja.TranslatePoint(new Point(0, 0), panelLista).Y + cabeza.ActualHeight + cabeza.Margin.Top + detalle.DesiredSize.Height + 8;
+                var destino = Math.Max(v.VerticalOffset, final - v.ViewportHeight);
+                Resorte.Animar((v, "desplazar"), destino, x => v.ScrollToVerticalOffset(x), desde: v.VerticalOffset, rigidez: 200,
+                    alLlegar: () => v.ScrollToVerticalOffset(destino));
+            };
+            _ = Crecer(alerta, ir);
+        }
+        await Crecer(caja, new StackPanel { Children = { cabeza, cuerpo } });
+    }
+
+    // Entra cerrada y transparente: el alto de lo de adentro se sabe después de una pasada de diseño, y sin esto se veía
+    // un cuadro entero antes de empezar a crecer. Lo de abajo corre a hacerle lugar.
+    async Task Crecer(StackPanel caja, FrameworkElement contenido)
+    {
         caja.Height = 0;
         caja.Opacity = 0;
         caja.Children.Add(contenido);
@@ -1251,6 +1333,13 @@ public partial class Ventana
         Opacidad(caja, 1, desde: 0);
         Resorte.Animar((caja, "alto"), contenido.DesiredSize.Height, v => caja.Height = Math.Max(0, v), desde: 0, rigidez: 260, alLlegar: () => caja.Height = double.NaN);
     }
+
+    static string ColorArt(Gravedad g) => g switch
+    {
+        Gravedad.Grave => "SystemFillColorCriticalBrush",
+        Gravedad.Atencion => "SystemFillColorCautionBrush",
+        _ => "TextFillColorSecondaryBrush",
+    };
 
     // Lo de la ART de un mes, un renglón por aviso en su color (rojo lo grave, ámbar lo que hay que mirar) y, si subió, el
     // botón que copia el mensaje para el cliente: por qué el VEP vino más alto. «sangria»: para alinearlo con un nombre.
@@ -1260,12 +1349,7 @@ public partial class Ventana
         foreach (var a in avisos)
         {
             var t = new TextBlock { Text = a.Texto, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 1, 0, 1) };
-            t.SetResourceReference(TextBlock.ForegroundProperty, a.Gravedad switch
-            {
-                Gravedad.Grave => "SystemFillColorCriticalBrush",
-                Gravedad.Atencion => "SystemFillColorCautionBrush",
-                _ => "TextFillColorSecondaryBrush",
-            });
+            t.SetResourceReference(TextBlock.ForegroundProperty, ColorArt(a.Gravedad));
             caja.Children.Add(t);
         }
         if (paraElCliente is null) return caja;

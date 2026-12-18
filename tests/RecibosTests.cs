@@ -76,11 +76,15 @@ public class RecibosTests
             P("PABLO", 150, 190, 748), P("TOMAS", 192, 250, 748), P("LOPEZ", 285, 315, 748), P("ANA", 317, 335, 748),
             P("PEREZ", 185, 215, 738), P("Suma", 380, 400, 748),
             P("Obra", 30, 50, 725), P("Social", 52, 80, 725),
+            // Más abajo, la modalidad de contrato: la común y la de un regularizado por el PER. El 0 de la fila de abajo
+            // no es de nadie, y la columna de los totales tampoco.
+            P("Modalidad", 30, 60, 640), P("de", 62, 70, 640), P("Contrato", 72, 100, 640),
+            P("8", 198, 202, 640), P("704", 303, 317, 640), P("0", 198, 202, 628), P("9", 398, 402, 640),
         ];
         var avisos = new List<string>();
         var (mes, anio, empleados) = Recibos.LeerNomina(ws, avisos.Add);
         Assert.Equal((10, "2026"), (mes, anio));
-        Assert.Equal([new("20-12345678-6", "PABLO TOMAS PEREZ"), new Empleado("27-23456789-1", "LOPEZ ANA")], empleados);
+        Assert.Equal([new("20-12345678-6", "PABLO TOMAS PEREZ", 8), new Empleado("27-23456789-1", "LOPEZ ANA", 704)], empleados);
         Assert.Empty(avisos);
     }
 

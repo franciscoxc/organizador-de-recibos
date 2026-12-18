@@ -1977,7 +1977,7 @@ public class ClientesTests(ITestOutputHelper salida)
             "viene más alto que el de octubre: unos $ 30.080 más por mes con los sueldos de ahora. No es un cambio en la liquidación: la alícuota la fija la ART.", texto);
         // La misma: solo para saberlo, sin mensaje.
         (avisos, texto) = Documentos.Comparar(Constancia(11, "FED. PATRONAL", 2.881m), Constancia(10, "FED. PATRONAL", 2.881m), 2_000_000m);
-        Assert.Equal(("ART: FED. PATRONAL, 2,881 %, la misma de octubre.", Gravedad.Ninguna, (string?)null), (Assert.Single(avisos).Texto, avisos[0].Gravedad, texto));
+        Assert.Equal(("ART de noviembre: FED. PATRONAL, 2,881 %, igual que en octubre.", Gravedad.Ninguna, (string?)null), (Assert.Single(avisos).Texto, avisos[0].Gravedad, texto));
         // Cambió de ART y bajó: se avisa el cambio; la baja, sin color ni mensaje.
         (avisos, texto) = Documentos.Comparar(Constancia(10, "LA HOLANDO", 3.6m), Constancia(9, "FED. PATRONAL", 4.225m), null);
         Assert.Equal([("cambió de ART", Gravedad.Atencion), ("bajó la ART", Gravedad.Ninguna)], avisos.Select(a => (a.Corto, a.Gravedad)));
@@ -1987,7 +1987,7 @@ public class ClientesTests(ITestOutputHelper salida)
         Assert.Equal(("sin ART vigente", Gravedad.Grave), (Assert.Single(avisos).Corto, avisos[0].Gravedad));
         Assert.Contains("En octubre tenía FED. PATRONAL.", avisos[0].Texto);
         // La primera que se ve: lo que dice, nada más.
-        Assert.Equal("ART: FED. PATRONAL, 2,881 %.", Assert.Single(Documentos.Comparar(Constancia(11, "FED. PATRONAL", 2.881m), null, null).Avisos).Texto);
+        Assert.Equal("ART de noviembre: FED. PATRONAL, 2,881 %.", Assert.Single(Documentos.Comparar(Constancia(11, "FED. PATRONAL", 2.881m), null, null).Avisos).Texto);
     }
 
     [Fact]

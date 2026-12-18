@@ -33,8 +33,9 @@ public delegate Task<(byte[] Jpeg, int Ancho, int Alto)> Corregir(Hallazgo h);
 public enum Firma { Falta, Firmado, PorNombre, ConIniciales }
 
 // Baja: si se fue en el mes, la fecha de cese («01/10/2026»), o vacío si se sabe que se fue pero no cuándo. Su recibo
-// del mes es la liquidación final, que también tiene que volver firmada.
-public record Renglon(Empleado Empleado, Firma Firma, List<Hallazgo> Firmado, List<Hallazgo> SinFirmar, string? Baja = null)
+// del mes es la liquidación final, que también tiene que volver firmada. Alta: la fecha de inicio de la constancia de su
+// alta, si está en la carpeta del mes.
+public record Renglon(Empleado Empleado, Firma Firma, List<Hallazgo> Firmado, List<Hallazgo> SinFirmar, string? Baja = null, string? Alta = null)
 {
     // Como lo escribe su recibo, «APELLIDO NOMBRE»: la nómina de AFIP a veces pone el nombre primero, y no
     // siempre igual dentro del mismo PDF. Sin recibo con texto, el de la nómina.
@@ -743,6 +744,7 @@ public static class Clientes
         // estar por su CUIL y el otro solo por el nombre, y la marca de revisar es solo del segundo.
         var porNombre = new HashSet<(Hallazgo, string)>();
         var bajas = new Dictionary<string, string>(); // CUIL → fecha de cese, o vacío si no se sabe
+        var altas = new Dictionary<string, string>(); // CUIL → fecha de inicio
         var ilegibles = new List<Hallazgo>();
         var ajenos = new List<(Hallazgo Hoja, int Mes, string Claves, int Hojas, bool PorConfirmar)>();
         var firmadas = new List<(Hallazgo Hoja, List<string> Cuils, FileInfo Archivo)>(); // las altas y bajas firmadas
@@ -793,6 +795,9 @@ public static class Clientes
                 {
                     if (Regex.Match(Normal(h.Lectura.Texto), @"FECHA CESE:?\s*(\d{2}/\d{2}/\d{4})") is { Success: true } cese)
                         foreach (var c in cuils) bajas[c] = cese.Groups[1].Value;
+                    // La de un alta, desde cuándo: la planilla de la ART lo marca (ver Planilla).
+                    else if (LeerConstancia(h.Lectura.Texto) is { Tipo: "ALTA", Fecha: { } inicio })
+                        foreach (var c in cuils) altas[c] = inicio.Replace(' ', '/');
                     // La firmada que el cliente mandó con los recibos, en foto o escaneada, se guarda aparte (ver Firmadas). La
                     // de ARCA tal cual, con su texto, es la sin firmar: una copia.
                     if (enFirmados && SeCorrige(h)) firmadas.Add((h, cuils, f));
@@ -860,7 +865,7 @@ public static class Clientes
                 // la copia con iniciales al lado, una foto encontrada solo por el nombre pasaba por firmada.
                 : hs.Where(h => !deLaApp.Contains(h)).All(h => porNombre.Contains((h, x.Cuil))) ? Firma.PorNombre
                 : Firma.Firmado;
-            return new Renglon(x, firma, hs, sinFirmar[x.Cuil], bajas.GetValueOrDefault(x.Cuil));
+            return new Renglon(x, firma, hs, sinFirmar[x.Cuil], bajas.GetValueOrDefault(x.Cuil), altas.GetValueOrDefault(x.Cuil));
         }).ToList();
         var (otros, llevar) = await DeOtrosMeses(cliente, mes, anio, ajenos, empleados, renglones, empleador, ocr, corte);
         var constancias = await Firmadas(cliente, mes, anio, carpetaMes, firmadas, renglones, empleador, archivos.Where(f => !EnFirmados(f)).ToList(), avisos,

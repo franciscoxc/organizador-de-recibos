@@ -8,7 +8,8 @@ mes. Con la nómina de AFIP, revisa además que no falte el recibo de nadie, y e
 la pestaña Clientes revisa de una vez los recibos firmados de todos los clientes
 del estudio. En la pestaña Descargas acomoda en su lugar los recibos firmados y
 los papeles de ARCA que se bajan, de cualquier cliente y como vengan, y avisa
-cuando sube la ART.
+cuando sube la ART. Y arma la planilla de la ART para el certificado de cobertura
+de los clientes de InfoControl.
 
 ## Qué deja
 
@@ -152,12 +153,18 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   ilegible). Se abre también mientras se lo está leyendo, y dice por dónde va.
   Al lado de «Abrir la carpeta», un portapapeles copia la dirección de esa
   carpeta, para pegarla en otro programa (Infocontrol, al subir los recibos).
-- En el panel, un renglón de la ART del mes: la aseguradora y la alícuota de la
-  constancia, comparada con la del mes anterior, y si el F931 usó esa alícuota.
-  Si declaró otra, dice cuánto de más o de menos por mes. También avisa si la
-  constancia dice que no tiene ART vigente, y si falta la del mes cuando los
-  meses anteriores la tenían. Con una suba, «Copiar el mensaje para el cliente»
-  deja listo un texto que le explica por qué el VEP viene más alto.
+- Abajo de todo en el panel, un acordeón «ART» con lo del mes, que cerrado dice
+  lo más importante: la aseguradora y la alícuota de la constancia, comparada con
+  la del mes anterior, y si el F931 usó esa alícuota. Si declaró otra, dice cuánto
+  de más o de menos por mes. También avisa si la constancia dice que no tiene ART
+  vigente, y si falta la del mes cuando los meses anteriores la tenían. Con una
+  suba, «Copiar el mensaje para el cliente» deja listo un texto que le explica
+  por qué el VEP viene más alto.
+- En los clientes de InfoControl, el acordeón compara además el certificado de
+  cobertura del mes (el PDF con «CERT» y «ART» en el nombre, en la carpeta del mes
+  del cliente en InfoControl) con la nómina: nombra a los empleados que no figuran
+  y dice si el certificado todavía no está. Lo que hay que mirar se avisa también
+  arriba del panel, y un toque lleva hasta el acordeón abierto.
 - «Guardar» se puede usar apenas termina la lectura rápida: la lectura a fondo
   de las hojas difíciles puede tardar, y lo que encuentre se guarda después.
 - Los que se fueron en el mes también están en la nómina, y su recibo es la
@@ -238,6 +245,25 @@ consolidado, al completarlo: lo arma aparte y recién entero ocupa el lugar del
 anterior, así que si algo falla queda el que había. Fuera de eso, si ya existe un
 archivo con ese nombre, lo deja como está. Mientras guarda, la ventana no se cierra: espera a
 terminar, para no dejar un archivo a medio escribir.
+
+## La planilla de la ART
+
+Para el certificado de cobertura de los clientes de InfoControl, el estudio manda
+cada mes una planilla con los empleados de cada uno. En la pestaña Clientes,
+**Planilla ART** la arma con las nóminas de ARCA del mes:
+
+- Busca la carpeta de InfoControl al lado de la de los clientes (la que dice
+  «INFO CONTROL», y adentro la de los activos) y cruza cada cliente de ahí con su
+  carpeta de sueldos por el nombre. Si un nombre no coincide, lo dice, para
+  igualar las dos carpetas.
+- Una hoja por cliente y un resumen adelante: cada empleado con su CUIL y «SI»
+  en la columna del mes; las altas del mes, marcadas en verde, y las bajas, en
+  ámbar.
+- Quedan afuera los que están en la nómina solo por la liquidación final (se
+  fueron el 1 del mes o antes) y los regularizados con el PER (modalidades 704 a
+  706). Los que se fueron más adelante en el mes quedan sin «SI», para decidir.
+- Antes de guardar se ve todo en el panel. Se guarda como un Excel nuevo, donde
+  se elija, y se abre. No cambia nada en las carpetas de los clientes.
 
 ## Acomodar las descargas
 
