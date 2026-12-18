@@ -257,11 +257,11 @@ cada mes una planilla con los empleados de cada uno. En la pestaña Clientes,
   carpeta de sueldos por el nombre. Si un nombre no coincide, lo dice, para
   igualar las dos carpetas.
 - Una hoja por cliente y un resumen adelante: cada empleado con su CUIL y «SI»
-  en la columna del mes; las altas del mes, marcadas en verde, y las bajas, en
-  ámbar.
+  en la columna del mes, también los que entraron o se fueron en el mes. Las
+  altas y bajas del mes se cuentan en el resumen y se ven en el panel.
 - Quedan afuera los que están en la nómina solo por la liquidación final (se
   fueron el 1 del mes o antes) y los regularizados con el PER (modalidades 704 a
-  706). Los que se fueron más adelante en el mes quedan sin «SI», para decidir.
+  706).
 - Antes de guardar se ve todo en el panel. Se guarda como un Excel nuevo, donde
   se elija, y se abre. No cambia nada en las carpetas de los clientes.
 

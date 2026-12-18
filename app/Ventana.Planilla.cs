@@ -66,7 +66,7 @@ public partial class Ventana
         }
         hojasPlanilla = hojas;
 
-        var van = hojas.Sum(h => h.Filas.Count(x => x.Va));
+        var van = hojas.Sum(h => h.Filas.Count);
         var noVan = hojas.Sum(h => h.Afuera.Count);
         Llenar($"Planilla de la ART de {nombreMes}",
             $"{hojas.Count} {(hojas.Count == 1 ? "cliente" : "clientes")} · {van} {(van == 1 ? "empleado" : "empleados")}{(noVan > 0 ? $" · {noVan} de la nómina no van" : "")}",
@@ -78,17 +78,7 @@ public partial class Ventana
                     t.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
                     return t;
                 }
-                // Primero lo que necesita una decisión, después lo que la app dejó afuera y por qué, y al final la lista.
-                if (hojas.Any(h => h.Filas.Any(x => !x.Va)))
-                {
-                    lista.Add(Seccion("Se fueron en el mes: ¿van?"));
-                    lista.Add(Nota("Quedan en la planilla sin «SI». Si alguno va, escribilo en el Excel."));
-                    foreach (var h in hojas.Where(h => h.Filas.Any(x => !x.Va)))
-                    {
-                        lista.Add(Cliente(h.Cliente));
-                        foreach (var x in h.Filas.Where(x => !x.Va)) lista.Add(Nota($"{x.Nombre} · {x.Novedad}"));
-                    }
-                }
+                // Primero lo que la app dejó afuera y por qué, después la lista con las novedades del mes.
                 if (noVan > 0)
                 {
                     lista.Add(Seccion("No van en el certificado"));
@@ -102,9 +92,8 @@ public partial class Ventana
                 lista.Add(Seccion("En la planilla"));
                 foreach (var h in hojas)
                 {
-                    var cuantos = h.Filas.Count(x => x.Va);
-                    var altas = h.Filas.Count(x => x.Va && x.Novedad is not null);
-                    lista.Add(Nota($"{h.Cliente} · {cuantos} {(cuantos == 1 ? "empleado" : "empleados")}{(altas > 0 ? $", {altas} {(altas == 1 ? "alta" : "altas")} del mes" : "")}"));
+                    var novedades = h.Filas.Where(x => x.Novedad is not null).Select(x => $"{x.Nombre}, {x.Novedad}");
+                    lista.Add(Nota(string.Join("\n", novedades.Prepend($"{h.Cliente} · {h.Filas.Count} {(h.Filas.Count == 1 ? "empleado" : "empleados")}"))));
                 }
                 if (sinNomina.Count + sinCarpeta.Count > 0) lista.Add(Seccion("Quedan afuera"));
                 if (sinNomina.Count > 0) lista.Add(Nota($"Sin la nómina de {nombreMes}: {string.Join(", ", sinNomina)}."));

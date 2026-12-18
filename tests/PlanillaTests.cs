@@ -12,8 +12,8 @@ public class PlanillaTests
     static Revision Noviembre(params Renglon[] renglones) =>
         new("PEREZ", 11, 2026, null, new Nomina("nomina.pdf", 11, "2026", [.. renglones.Select(r => r.Empleado)], Empleador), null, [.. renglones], [], []);
 
-    // La regla del PER: afuera los regularizados (704 a 706) y los que se fueron el 1 del mes o antes; el que se va más
-    // adelante queda sin «SI» para que decida el estudio; el alta del mes se marca, la de antes no.
+    // La regla del PER: afuera los regularizados (704 a 706) y los que se fueron el 1 del mes o antes. Los demás van, también
+    // los que entraron o se fueron en el mes, con la novedad para la app; el alta de antes no es novedad.
     [Fact]
     public void Arma_la_hoja_de_un_cliente_con_la_regla_del_PER()
     {
@@ -29,10 +29,10 @@ public class PlanillaTests
 
         Assert.Equal(Empleador, h.Cuit);
         Assert.Equal(["ANA SOSA", "GOMEZ LUCIA", "LOPEZ ANA", "PEREZ JUAN", "SOSA ELENA"], h.Filas.Select(f => f.Nombre));
-        Assert.Equal(new Planilla.Fila("ANA SOSA", "27-88888888-8", false, "baja, sin la fecha"), h.Filas[0]);
-        Assert.Equal(new Planilla.Fila("GOMEZ LUCIA", "27-66666666-6", true, "alta el 05/11"), h.Filas[1]);
-        Assert.Equal(new Planilla.Fila("LOPEZ ANA", "27-55555555-5", false, "baja el 15/11"), h.Filas[2]);
-        Assert.Equal(new Planilla.Fila("PEREZ JUAN", "20-77777777-7", true, null), h.Filas[3]);
+        Assert.Equal(new Planilla.Fila("ANA SOSA", "27-88888888-8", "baja, sin la fecha"), h.Filas[0]);
+        Assert.Equal(new Planilla.Fila("GOMEZ LUCIA", "27-66666666-6", "alta el 05/11"), h.Filas[1]);
+        Assert.Equal(new Planilla.Fila("LOPEZ ANA", "27-55555555-5", "baja el 15/11"), h.Filas[2]);
+        Assert.Equal(new Planilla.Fila("PEREZ JUAN", "20-77777777-7", null), h.Filas[3]);
         Assert.Equal(["ROJAS PABLO", "RUIZ LUIS", "VEGA IRENE"], h.Afuera.Select(a => a.Nombre));
         Assert.Contains("PER", h.Afuera[2].PorQue);
         Assert.Equal("baja el 01/11/2026", h.Afuera[1].PorQue);
@@ -94,8 +94,10 @@ public class PlanillaTests
         var textos = hoja.Descendants(m + "t").Select(t => t.Value).ToList();
         Assert.Contains("NOV.26", textos);
         Assert.Contains("27-11111111-1", textos);
-        Assert.Contains("baja el 15/11", textos);
-        Assert.Single(textos, "SI");
+        // Todos con «SI», también el que se fue en el mes, y sin la columna de la novedad.
+        Assert.Equal(2, textos.Count(t => t == "SI"));
+        Assert.DoesNotContain("baja el 15/11", textos);
+        Assert.Contains(resumen.Descendants(m + "t"), t => t.Value == "1 baja");
         // Las celdas de cada fila, de izquierda a derecha: si no, Excel pide reparar el archivo.
         foreach (var fila in hoja.Descendants(m + "row"))
         {
@@ -131,7 +133,7 @@ public class PlanillaTests
     }
 
     // Faltan los que van y no figuran; de más, los que figuran sin estar en la nómina (el del PER también). Con guiones o sin.
-    // No cuentan el empleador, las empresas (la aseguradora) ni un CUIL mal leído, y el que se fue en el mes puede estar o no.
+    // No cuentan el empleador, las empresas (la aseguradora) ni un CUIL mal leído. El que se fue en el mes también va.
     [Fact]
     public void Compara_el_certificado_con_la_nomina()
     {
@@ -139,7 +141,7 @@ public class PlanillaTests
             R("RUIZ LUIS", "20-40000003-5", baja: "15/11/2026"), R("LOPEZ ANA", "27-40000004-8", modalidad: 704)));
         var texto = $"Asegurado {Empleador} Aseguradora 30-70000000-8 SOSA ELENA 20-40000001-9 LOPEZ ANA 27-40000004-8 ROJAS PABLO 23400000050 20-12345678-0 20123456780";
         var (faltan, deMas) = Planilla.Comparar(h, Planilla.Cubiertos(texto, Empleador));
-        Assert.Equal(["VEGA IRENE"], faltan.Select(f => f.Nombre));
+        Assert.Equal(["RUIZ LUIS", "VEGA IRENE"], faltan.Select(f => f.Nombre));
         Assert.Equal(2, deMas);
     }
 }

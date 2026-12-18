@@ -8,9 +8,9 @@ using System.Text.RegularExpressions;
 // la del mes anterior, y arrastraba errores: CUIL mal escritos, bajas que seguían, empleados nuevos que faltaban.
 public static class Planilla
 {
-    /// <summary>Un empleado en la hoja de su cliente. Va: lleva «SI» en la columna del mes; sin él (se fue en el mes),
-    /// decide el estudio. Novedad: «alta el 05/11», «baja el 15/11».</summary>
-    public record Fila(string Nombre, string Cuil, bool Va, string? Novedad);
+    /// <summary>Un empleado en la hoja de su cliente: va al certificado, con «SI» en la columna del mes. Novedad, solo para la
+    /// app y el resumen: «alta el 05/11», «baja el 15/11».</summary>
+    public record Fila(string Nombre, string Cuil, string? Novedad);
 
     /// <summary>Uno de la nómina que no va en el certificado, y por qué. Se muestra solo en la app: la planilla va a un
     /// tercero, y que un cliente regularizó empleados con el PER no es cosa suya.</summary>
@@ -20,8 +20,8 @@ public static class Planilla
 
     /// <summary>La hoja de un cliente con la nómina del mes. Afuera: los declarados con la modalidad del PER (704 a 706: el
     /// mes es uno regularizado) y los que se fueron el 1 del mes o antes, que están en la nómina solo por la liquidación
-    /// final (así quedaron los cuatro del PER de un cliente en noviembre de 2026). Los que se van más adelante en el mes
-    /// quedan sin «SI», para que decida el estudio.</summary>
+    /// final (así quedaron los cuatro del PER de un cliente en noviembre de 2026). Los demás van todos, también los que
+    /// entraron o se fueron en el mes: así lo pidió el estudio el 18/12/2026, después de usar la primera.</summary>
     public static Hoja Armar(Revision r)
     {
         var primero = new DateTime(r.Anio, r.Mes, 1);
@@ -36,9 +36,9 @@ public static class Planilla
             else if (cese is { } c && c <= primero)
                 afuera.Add(new(x.Nombre, cuil, $"baja el {c:dd/MM/yyyy}"));
             else if (x.Baja is not null)
-                filas.Add(new(x.Nombre, cuil, false, cese is { } d ? $"baja el {d:dd/MM}" : "baja, sin la fecha"));
+                filas.Add(new(x.Nombre, cuil, cese is { } d ? $"baja el {d:dd/MM}" : "baja, sin la fecha"));
             else
-                filas.Add(new(x.Nombre, cuil, true, Fecha(x.Alta) is { } a && a >= primero ? $"alta el {a:dd/MM}" : null));
+                filas.Add(new(x.Nombre, cuil, Fecha(x.Alta) is { } a && a >= primero ? $"alta el {a:dd/MM}" : null));
         }
         return new(r.Cliente, r.Nomina?.Cuit, filas, afuera);
     }
@@ -130,9 +130,9 @@ public static class Planilla
             .Where(c => c != cuit && c.StartsWith('2'))];
 
     /// <summary>El certificado contra la hoja del cliente: los que van y no figuran, y cuántos figuran sin estar en la nómina
-    /// (bajas de antes que siguen cubiertas, o los del PER). Los que se fueron en el mes pueden estar o no.</summary>
+    /// (bajas de antes que siguen cubiertas, o los del PER).</summary>
     public static (List<Fila> Faltan, int DeMas) Comparar(Hoja h, IReadOnlySet<string> cubiertos) =>
-        ([.. h.Filas.Where(f => f.Va && !cubiertos.Contains(f.Cuil))], cubiertos.Count(c => !h.Filas.Any(f => f.Cuil == c)));
+        ([.. h.Filas.Where(f => !cubiertos.Contains(f.Cuil))], cubiertos.Count(c => !h.Filas.Any(f => f.Cuil == c)));
 
     /// <summary>«NOV.26»: como titula el estudio la columna del mes.</summary>
     public static string Columna(int mes, int anio) => $"{Clientes.NombreMes(mes)[..3]}.{anio % 100:00}";
@@ -142,14 +142,12 @@ public static class Planilla
 
     // ---- El libro de Excel ----
 
-    // Los colores: el petróleo de los títulos y encabezados, el verde de las altas y el ámbar de las bajas, con un fondo
-    // claro de su color; los separadores, grises apenas azulados.
-    const string Petroleo = "FF12505F", Tinta = "FF1F2A30", Gris = "FF5B6770", GrisClaro = "FF8A969D", Separador = "FFD3DDE1",
-        Verde = "FF1B6E3A", FondoVerde = "FFE6F4EA", Ambar = "FF8A5300", FondoAmbar = "FFFDF1DC", PestanaAmbar = "FFE8A33D";
+    // Los colores: el petróleo de los títulos y encabezados; los separadores, grises apenas azulados.
+    const string Petroleo = "FF12505F", Tinta = "FF1F2A30", Gris = "FF5B6770", GrisClaro = "FF8A969D", Separador = "FFD3DDE1";
 
     // Los estilos de las celdas, por su número en cellXfs (ver Estilos).
-    const int Titulo = 1, Subtitulo = 2, Encabezado = 3, EncabezadoCentro = 4, Texto = 5, Centro = 6, Si = 7, Alta = 8,
-        Baja = 9, Vinculo = 10, Numero = 11, Total = 12, TotalCentro = 13, Nota = 14, Volver = 15, TituloCliente = 16;
+    const int Titulo = 1, Subtitulo = 2, Encabezado = 3, EncabezadoCentro = 4, Texto = 5, Centro = 6, Si = 7,
+        Vinculo = 8, Numero = 9, Total = 10, TotalCentro = 11, Nota = 12, Volver = 13, TituloCliente = 14;
 
     static string Estilos()
     {
@@ -158,14 +156,13 @@ public static class Planilla
         string[] fuentes =
         [
             Fuente(11, Tinta), Fuente(20, Petroleo, negrita: true), Fuente(10, Gris), Fuente(10, "FFFFFFFF", negrita: true),
-            Fuente(11, Petroleo, negrita: true), Fuente(10, Verde, negrita: true), Fuente(10, Ambar, negrita: true),
-            Fuente(11, Petroleo, subrayado: true), Fuente(10, GrisClaro), Fuente(11, Tinta, negrita: true),
+            Fuente(11, Petroleo, negrita: true), Fuente(11, Petroleo, subrayado: true), Fuente(10, GrisClaro), Fuente(11, Tinta, negrita: true),
             Fuente(9, GrisClaro, cursiva: true), Fuente(18, Petroleo, negrita: true),
         ];
         string Relleno(string color) => $"<fill><patternFill patternType=\"solid\"><fgColor rgb=\"{color}\"/><bgColor indexed=\"64\"/></patternFill></fill>";
         // Los dos primeros los exige Excel así, aunque no se usen.
         string[] rellenos = ["<fill><patternFill patternType=\"none\"/></fill>", "<fill><patternFill patternType=\"gray125\"/></fill>",
-            Relleno(Petroleo), Relleno(FondoVerde), Relleno(FondoAmbar)];
+            Relleno(Petroleo)];
         string[] bordes =
         [
             "<border><left/><right/><top/><bottom/><diagonal/></border>",
@@ -185,15 +182,13 @@ public static class Planilla
             Xf(0, 0, 1, "left", 1),          // Texto
             Xf(0, 0, 1, "center"),           // Centro
             Xf(4, 0, 1, "center"),           // Si
-            Xf(5, 3, 1, "center"),           // Alta
-            Xf(6, 4, 1, "center"),           // Baja
-            Xf(7, 0, 1, "left", 1),          // Vinculo
-            Xf(8, 0, 1, "center"),           // Numero
-            Xf(9, 0, 2, "left", 1),          // Total
-            Xf(9, 0, 2, "center"),           // TotalCentro
-            Xf(10, 0, 0),                    // Nota
-            Xf(7, 0, 0, "right"),            // Volver
-            Xf(11, 0, 0),                    // TituloCliente
+            Xf(5, 0, 1, "left", 1),          // Vinculo
+            Xf(6, 0, 1, "center"),           // Numero
+            Xf(7, 0, 2, "left", 1),          // Total
+            Xf(7, 0, 2, "center"),           // TotalCentro
+            Xf(8, 0, 0),                     // Nota
+            Xf(5, 0, 0, "right"),            // Volver
+            Xf(9, 0, 0),                     // TituloCliente
         ];
         return "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>" +
             "<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">" +
@@ -282,49 +277,47 @@ public static class Planilla
             var h = hojas[i];
             var f = 5 + i;
             var altas = h.Filas.Count(x => x.Novedad?.StartsWith("alta") == true);
-            var bajas = h.Filas.Count(x => !x.Va);
+            var bajas = h.Filas.Count(x => x.Novedad?.StartsWith("baja") == true);
             var novedades = string.Join(" · ", new[]
             {
                 altas == 0 ? "" : altas == 1 ? "1 alta" : $"{altas} altas",
-                bajas == 0 ? "" : bajas == 1 ? "1 baja para decidir" : $"{bajas} bajas para decidir",
+                bajas == 0 ? "" : bajas == 1 ? "1 baja" : $"{bajas} bajas",
             }.Where(s => s.Length > 0));
             filas.Add(Renglon(f, 20, Celda($"A{f}", h.Cliente, Vinculo), Celda($"B{f}", h.Cuit ?? "", Centro),
-                Cuenta($"C{f}", h.Filas.Count(x => x.Va), Centro, $"COUNTIF({Ref(nombres[i], "$D$5:$D$1000")},\"SI\")"), Celda($"D{f}", novedades, Texto)));
+                Cuenta($"C{f}", h.Filas.Count, Centro, $"COUNTIF({Ref(nombres[i], "$D$5:$D$1000")},\"SI\")"), Celda($"D{f}", novedades, Texto)));
             vinculos.Add(($"A{f}", Ref(nombres[i], "A1"), h.Cliente));
         }
         var fin = 4 + hojas.Count;
         filas.Add(Renglon(fin + 1, 22, Celda($"A{fin + 1}", "Total", Total), Celda($"B{fin + 1}", null, Total),
-            Cuenta($"C{fin + 1}", hojas.Sum(h => h.Filas.Count(x => x.Va)), TotalCentro, hojas.Count == 0 ? null : $"SUM(C5:C{fin})"), Celda($"D{fin + 1}", null, Total)));
+            Cuenta($"C{fin + 1}", hojas.Sum(h => h.Filas.Count), TotalCentro, hojas.Count == 0 ? null : $"SUM(C5:C{fin})"), Celda($"D{fin + 1}", null, Total)));
         filas.Add(Renglon(fin + 3, 16, Celda($"A{fin + 3}", $"Armada por Organizador de Recibos el {hoy:dd/MM/yyyy} con las nóminas de ARCA de {nombreMes} de {anio}.", Nota)));
         partes.Add(("xl/worksheets/sheet1.xml", XmlDeHoja(true, Petroleo, [38, 17, 13, 34], filas, ["A1:D1", "A2:D2"], vinculos)));
 
-        // Cada cliente: la nómina del mes, por orden alfabético, con «SI» en los que van y lo que cambió en el mes.
+        // Cada cliente: los que van, por orden alfabético, con «SI». Sin la novedad de cada uno: no le sirve a quien arma el
+        // certificado (pedido el 18/12/2026); queda en el resumen.
         for (var i = 0; i < hojas.Count; i++)
         {
             var h = hojas[i];
             filas =
             [
-                Renglon(1, 32, Celda("A1", h.Cliente, TituloCliente), Celda("E1", "← Resumen", Volver)),
+                Renglon(1, 32, Celda("A1", h.Cliente, TituloCliente), Celda("D1", "← Resumen", Volver)),
                 Renglon(2, 18, Celda("A2", $"{(h.Cuit is null ? "" : $"CUIT {h.Cuit} · ")}nómina de ARCA de {nombreMes} de {anio}", Subtitulo)),
                 Renglon(3, 10),
                 Renglon(4, 24, Celda("A4", "N°", EncabezadoCentro), Celda("B4", "EMPLEADO", Encabezado), Celda("C4", "CUIL", EncabezadoCentro),
-                    Celda("D4", columna, EncabezadoCentro), Celda("E4", "NOVEDAD", EncabezadoCentro)),
+                    Celda("D4", columna, EncabezadoCentro)),
             ];
             for (var k = 0; k < h.Filas.Count; k++)
             {
                 var x = h.Filas[k];
                 var f = 5 + k;
                 filas.Add(Renglon(f, 20, Cuenta($"A{f}", k + 1, Numero), Celda($"B{f}", x.Nombre, Texto), Celda($"C{f}", x.Cuil, Centro),
-                    Celda($"D{f}", x.Va ? "SI" : null, x.Va ? Si : Centro),
-                    Celda($"E{f}", x.Novedad, x.Novedad is null ? Centro : x.Va ? Alta : Baja)));
+                    Celda($"D{f}", "SI", Si)));
             }
             var ultima = 4 + h.Filas.Count;
             filas.Add(Renglon(ultima + 1, 22, Celda($"A{ultima + 1}", null, Total), Celda($"B{ultima + 1}", "Van al certificado", Total), Celda($"C{ultima + 1}", null, Total),
-                Cuenta($"D{ultima + 1}", h.Filas.Count(x => x.Va), TotalCentro, h.Filas.Count == 0 ? null : $"COUNTIF(D5:D{ultima},\"SI\")"), Celda($"E{ultima + 1}", null, Total)));
-            if (h.Filas.Any(x => !x.Va))
-                filas.Add(Renglon(ultima + 3, 16, Celda($"B{ultima + 3}", "Sin «SI»: se fue en el mes.", Nota)));
-            partes.Add(($"xl/worksheets/sheet{i + 2}.xml", XmlDeHoja(false, h.Filas.Any(x => !x.Va) ? PestanaAmbar : null, [6, 38, 17, 10, 16], filas,
-                ["A1:D1", "A2:E2"], [("E1", Ref("Resumen", "A1"), "Resumen")])));
+                Cuenta($"D{ultima + 1}", h.Filas.Count, TotalCentro, h.Filas.Count == 0 ? null : $"COUNTIF(D5:D{ultima},\"SI\")")));
+            partes.Add(($"xl/worksheets/sheet{i + 2}.xml", XmlDeHoja(false, null, [6, 38, 17, 12], filas,
+                ["A1:C1", "A2:D2"], [("D1", Ref("Resumen", "A1"), "Resumen")])));
         }
 
         var hojasXml = string.Concat(new[] { "Resumen" }.Concat(nombres).Select((n, i) => $"<sheet name=\"{Esc(n)}\" sheetId=\"{i + 1}\" r:id=\"rId{i + 1}\"/>"));
