@@ -119,15 +119,18 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   que guarda de cada empleado.
 - Si entre los firmados hay un recibo de otro mes (dice «período de pago 09/2026»
   y la carpeta es la de octubre), no cuenta como firmado de nadie. El renglón del
-  cliente lo avisa («hay recibos de septiembre»), y la barra de estado lo dice
-  cuando es lo único que queda por resolver. Arriba del panel aparece en rojo
-  «Encontré recibos de otro mes»: al tocarlo se despliegan, cada uno ya con el
-  nombre con que se guardaría y su vista previa, derecha y con contraste. De quién
-  es cada uno lo dice la nómina de su mes, que conoce también a los que ya no
-  están. Con la casilla «Moverlos a donde corresponde», «Guardar» los lleva a los
-  firmados de su mes (y crea esa carpeta si no está), sin pisar nada; desde ahí
-  la app deja de avisar de ellos. Si el período sale del texto que le puso el
-  escáner, antes lo confirma la lectura de la app.
+  cliente lo avisa («6 recibos de septiembre mal ubicados»), también cuando su mes
+  ya los tiene: pasa cuando el cliente manda otra vez los del mes anterior. Arriba
+  del panel aparecen en un recuadro naranja, «Recibos mal ubicados en la carpeta»,
+  que dice a qué mes corresponden. Cada archivo va con quiénes están, su vista
+  previa y su casilla: «Llevar a septiembre» si su mes todavía no lo tiene, o
+  «Quitar» si ya lo tiene. De quién es cada uno lo dice la nómina de su mes, que
+  conoce también a los que ya no están. Al guardar, lo que se lleva queda derecho,
+  con contraste y con su nombre en los firmados de su mes (y se crea esa carpeta
+  si no está), sin pisar nada. El original pasa aparte, a «MAL UBICADOS», en la
+  carpeta del mes: no se borra, y la app deja de contarlo. Un archivo que trae
+  también hojas de este mes no se mueve. Si el período sale del texto que le puso
+  el escáner, antes lo confirma la lectura de la app.
 - Un renglón por cliente, siempre por orden alfabético: mientras sigue leyendo, la
   lista no se reordena y se puede ir mirando lo ya revisado. El color de cada
   renglón dice cómo está. Como en el Explorador, escribir el comienzo de un nombre
@@ -138,7 +141,11 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   dice cuántos hay ocultos, y abriéndolo de nuevo se los vuelve a mostrar. Cada
   mes tiene su lista. Los que no tienen carpeta del mes (casi siempre, clientes
   cuyos sueldos no lleva el estudio) se ocultan solos: con el ojo abierto se ven
-  con su raya gris, y el día que aparece la carpeta vuelven a la lista.
+  con su raya gris, y el día que aparece la carpeta vuelven a la lista. También
+  los que no tienen ningún firmado ni ese mes ni el anterior: el estudio les
+  liquida los sueldos pero no les junta las firmas. Apenas mandan uno, vuelven a
+  la lista. Para trabajar con uno igual (por ejemplo, para firmarle los recibos
+  con las iniciales), su ojo lo muestra en ese mes.
 - Al tocar un cliente, a la derecha se abre un panel con sus empleados y los
   archivos en los que no encontró a nadie de la nómina (una baja, un DNI, una foto
   ilegible). Se abre también mientras se lo está leyendo, y dice por dónde va.
@@ -209,12 +216,15 @@ clic:
   que no encontró a nadie y los recibos de otro mes que estaban entre los
   firmados.
 - La carpeta «RECIBOS FIRMADOS <MES>», solo si hay algo para guardar adentro.
-- Los recibos de otro mes, si se tildó «Moverlos a donde corresponde»: cada uno
+- Los recibos de otro mes que se tildaron en el recuadro naranja: cada uno
   derecho, con contraste y con su nombre en los firmados de su mes, con el CUIL y
-  el período en las palabras clave, así la revisión de ese mes los cuenta.
+  el período en las palabras clave, así la revisión de ese mes los cuenta. El
+  archivo mal ubicado pasa a «MAL UBICADOS», en la carpeta del mes, recién cuando
+  lo suyo está en su mes; si ya hay uno con ese nombre, va con otro.
 
 Todo va a la carpeta de los firmados, que es lo que manda el cliente (la de su
-mes, para los recibos de otro mes). Los originales quedan donde estaban. Los recibos
+mes, para los recibos de otro mes). Los originales quedan donde estaban, salvo los
+mal ubicados que se tildaron, que pasan aparte sin borrarse. Los recibos
 sin firmar, los que arma el estudio para mandarle, no se tocan ni se separan: la
 app solo los lee. Nunca borra un archivo, y el único que reemplaza es el
 consolidado, al completarlo: lo arma aparte y recién entero ocupa el lugar del

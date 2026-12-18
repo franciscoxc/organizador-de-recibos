@@ -1333,6 +1333,9 @@ public class ClientesTests(ITestOutputHelper salida)
     public void El_recibo_de_otro_mes_es_del_anio_mas_cercano(int suMes, int mes, int anio, int esperado) =>
         Assert.Equal(esperado, Clientes.AnioDe(suMes, mes, anio));
 
+    // Todos los archivos de los firmados con recibos de otro mes, como si el usuario los marcara a todos en el recuadro.
+    static HashSet<string> MalUbicados(Revision r) => r.OtrosMeses.Select(o => o.Hoja.Ruta).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     // Como Nomina y Recibo, pero de otro período.
     static (string, double, double)[] DelPeriodo(string periodo, (string, double, double)[] hoja) =>
         hoja.Select(t => t.Item1 == "10/2026" ? (periodo, t.Item2, t.Item3) : t).ToArray();
@@ -1375,7 +1378,7 @@ public class ClientesTests(ITestOutputHelper salida)
             // Sin pedirlo no se lleva nada. Pidiéndolo: la carpeta de los firmados de septiembre, que no estaba, y después
             // los dos. El que no se sabe de quién es queda donde está.
             Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>()), e => e.Accion == Accion.ASuMes || e.Ruta.StartsWith(septiembre));
-            var plan = Clientes.Planear(r, new HashSet<string>(), aSuMes: true).Where(e => e.Ruta.StartsWith(septiembre)).ToList();
+            var plan = Clientes.Planear(r, new HashSet<string>(), MalUbicados(r)).Where(e => e.Ruta.StartsWith(septiembre)).ToList();
             Assert.Equal([Accion.Carpeta, Accion.ASuMes, Accion.ASuMes], plan.Select(e => e.Accion));
             Corregir corregir = _ => Task.FromResult((Convert.FromBase64String(Jpeg), 2, 2));
             foreach (var e in plan) await Clientes.Escribir(e, r, corregir);
@@ -1390,7 +1393,7 @@ public class ClientesTests(ITestOutputHelper salida)
             // En octubre ya no hay nada para llevar: solo queda el que no se sabe de quién es. Los originales siguen ahí.
             r = await Clientes.Revisar(cliente, 10, 2026, null, leer, memoria, _ => { }, CancellationToken.None);
             Assert.Equal(["borrosa.jpeg"], r.DeOtroMesPendientes.Select(o => Path.GetFileName(o.Hoja.Ruta)));
-            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>(), aSuMes: true), e => e.Accion == Accion.ASuMes);
+            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>(), MalUbicados(r)), e => e.Accion == Accion.ASuMes);
             Assert.All(textos.Keys, foto => Assert.True(File.Exists(Path.Combine(firmados, foto))));
             Assert.DoesNotContain("gomez sept.jpeg", Clientes.Lista(r));
             Assert.Contains("borrosa.jpeg · de septiembre", Clientes.Lista(r));
@@ -1398,6 +1401,76 @@ public class ClientesTests(ITestOutputHelper salida)
             var antes = File.ReadAllBytes(plan[1].Ruta);
             await Assert.ThrowsAsync<IOException>(() => Clientes.Escribir(plan[1], r, corregir));
             Assert.Equal(antes, File.ReadAllBytes(plan[1].Ruta));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact]
+    public async Task Aparta_los_de_otro_mes_que_su_mes_ya_tiene_sin_borrar_nada()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", conFirmados: false);
+            // Septiembre ya tiene guardado el de Gómez. Con los de octubre llegaron otra vez el suyo, el de Rojas, que
+            // septiembre no tiene, y un PDF con el de López de octubre y otra copia del de Gómez de septiembre. El
+            // 17/12/2026 un cliente mandó los seis de octubre como los de noviembre, y la app no decía nada.
+            var septiembre = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Mes(cliente))!, "PEREZ JUAN SUELDOS SEPTIEMBRE 2026", "RECIBOS FIRMADOS SEPTIEMBRE")).FullName;
+            File.WriteAllBytes(Path.Combine(septiembre, "GOMEZ LUCIA 09 2026.pdf"), [1, 2, 3]);
+            var firmados = Firmados(cliente);
+            // El de Rojas llegó dos veces, la misma foto en dos archivos: lo que se lleva lo trae una sola vez.
+            var textos = new Dictionary<string, string>
+            {
+                ["gomez sept.jpeg"] = $"CUIL {Gomez.Cuil} PERIODO DE PAGO 09/2026",
+                ["rojas sept.jpeg"] = $"CUIL {Rojas.Cuil} PERIODO DE PAGO 09/2026",
+                ["rojas copia.jpeg"] = $"CUIL {Rojas.Cuil} PERIODO DE PAGO 09/2026",
+            };
+            SacarHuella huella = (ruta, hoja) => Task.FromResult<string?>(Path.GetFileName(ruta).StartsWith("rojas") ? "rojas" : $"{ruta}|{hoja}");
+            foreach (var foto in textos.Keys) File.WriteAllBytes(Path.Combine(firmados, foto), [0xFF, 0xD8]);
+            var mezclado = Path.Combine(firmados, "escaneo.pdf");
+            Pdf(mezclado, Recibo(Lopez), DelPeriodo("09/2026", Recibo(Gomez)));
+            // Lo que ya había apartado con el mismo nombre no se pisa.
+            var aparte = Directory.CreateDirectory(Path.Combine(Mes(cliente), Clientes.MalUbicados)).FullName;
+            File.WriteAllBytes(Path.Combine(aparte, "gomez sept.jpeg"), [9]);
+            LeerImagen leer = (ruta, _, _) => Task.FromResult(new Lectura(textos[Path.GetFileName(ruta)], Ocr: true));
+            var memoria = new Memoria(Path.Combine(raiz, "memoria.json"));
+            var r = await Clientes.Revisar(cliente, 10, 2026, null, leer, memoria, _ => { }, CancellationToken.None, huella);
+
+            // Se ven todos, también el que su mes ya tiene. Quitar el que ya está, llevar el que no (también desde la copia),
+            // y el mezclado no se mueve: trae una hoja de octubre.
+            var gomez = Path.Combine(firmados, "gomez sept.jpeg");
+            var rojas = Path.Combine(firmados, "rojas sept.jpeg");
+            var copia = Path.Combine(firmados, "rojas copia.jpeg");
+            Assert.Equal(4, r.OtrosMeses.Count);
+            Assert.Equal([ConMalUbicado.Quitar, ConMalUbicado.Llevar, ConMalUbicado.Llevar, ConMalUbicado.Nada],
+                new[] { gomez, rojas, copia, mezclado }.Select(x => Clientes.QueHacer(r, x)));
+
+            // Sin elegirlos, nada se mueve. Elegidos todos: Rojas a septiembre, y después los originales aparte.
+            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>()), e => e.Accion is Accion.Acomodar or Accion.ASuMes);
+            Assert.Contains(Clientes.Planear(r, new HashSet<string>(), new HashSet<string> { copia }), e => e.Accion == Accion.ASuMes);
+            var plan = Clientes.Planear(r, new HashSet<string>(), MalUbicados(r));
+            Assert.Equal([Accion.ASuMes, Accion.Acomodar, Accion.Acomodar, Accion.Acomodar], plan.Where(e => e.Accion is Accion.ASuMes or Accion.Acomodar).Select(e => e.Accion));
+            Assert.Equal([gomez, copia, rojas], plan.Where(e => e.Accion == Accion.Acomodar).Select(e => e.Ruta).Order());
+            Assert.DoesNotContain(plan, e => e.Accion == Accion.Carpeta && e.Ruta == aparte); // ya estaba
+
+            // Si lo suyo no llegó a su mes, el original queda donde está.
+            Corregir corregir = _ => Task.FromResult((Convert.FromBase64String(Jpeg), 2, 2));
+            await Assert.ThrowsAsync<IOException>(() => Clientes.Escribir(plan.Single(e => e.Ruta == rojas), r, corregir));
+            Assert.True(File.Exists(rojas));
+
+            foreach (var e in plan.Where(e => e.Accion is Accion.ASuMes or Accion.Acomodar)) await Clientes.Escribir(e, r, corregir);
+            using (var doc = PdfDocument.Open(Path.Combine(septiembre, "ROJAS PABLO 09 2026.pdf"))) Assert.Equal(1, doc.NumberOfPages);
+            Assert.False(File.Exists(gomez) || File.Exists(rojas) || File.Exists(copia));
+            Assert.Equal(new byte[] { 0xFF, 0xD8 }, File.ReadAllBytes(Path.Combine(aparte, "gomez sept (2).jpeg")));
+            Assert.Equal(new byte[] { 9 }, File.ReadAllBytes(Path.Combine(aparte, "gomez sept.jpeg")));
+            Assert.Equal(new byte[] { 0xFF, 0xD8 }, File.ReadAllBytes(Path.Combine(aparte, "rojas sept.jpeg")));
+            Assert.True(File.Exists(Path.Combine(aparte, "rojas copia.jpeg")));
+            Assert.True(File.Exists(mezclado));
+
+            // Lo apartado ya no se revisa: queda solo el mezclado.
+            r = await Clientes.Revisar(cliente, 10, 2026, null, leer, memoria, _ => { }, CancellationToken.None, huella);
+            Assert.Equal([mezclado], r.OtrosMeses.Select(o => o.Hoja.Ruta));
+            Assert.Empty(r.Ilegibles);
         }
         finally { Directory.Delete(raiz, true); }
     }
@@ -1415,7 +1488,7 @@ public class ClientesTests(ITestOutputHelper salida)
             // Se sabe de quién es (por la nómina de octubre) y cómo se llamaría, pero no hay adónde llevarlo.
             var l = Assert.Single(r.ALlevar);
             Assert.Equal(("GOMEZ LUCIA 09 2026.pdf", (string?)null), (l.Archivo, l.Ruta));
-            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>(), aSuMes: true), e => e.Accion is Accion.ASuMes or Accion.Carpeta);
+            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>(), MalUbicados(r)), e => e.Accion is Accion.ASuMes or Accion.Carpeta);
             Assert.Single(r.DeOtroMesPendientes);
         }
         finally { Directory.Delete(raiz, true); }
@@ -1892,8 +1965,12 @@ public class ClientesTests(ITestOutputHelper salida)
                 Comparar(c.Caso, "hojas del consolidado con iniciales", esperado.ConsolidadoConIniciales,
                     conTodas.FirstOrDefault(p => p.Accion == Accion.Consolidado)?.Hojas.Count ?? 0);
                 Comparar(c.Caso, "archivos de otro mes", esperado.DeOtroMes, r.OtrosMeses.Select(o => o.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Count());
-                Comparar(c.Caso, "para llevar a su mes", esperado.ASuMes,
-                    Clientes.Planear(r, new HashSet<string>(), aSuMes: true).Count(p => p.Accion == Accion.ASuMes));
+                var llevando = Clientes.Planear(r, new HashSet<string>(), MalUbicados(r));
+                Comparar(c.Caso, "para llevar a su mes", esperado.ASuMes, llevando.Count(p => p.Accion == Accion.ASuMes));
+                Comparar(c.Caso, "mal ubicados que se apartan", esperado.Apartados, llevando.Count(p => p.Accion == Accion.Acomodar));
+                foreach (var g in r.OtrosMeses.GroupBy(o => o.Hoja.Ruta, StringComparer.OrdinalIgnoreCase))
+                    salida.WriteLine($"  {Path.GetFileName(g.Key)}: {Clientes.QueHacer(r, g.Key)}{(g.All(o => o.Entero) ? "" : ", trae hojas de este mes")}"
+                        + $"{(g.Any(o => o.Cuils.Count == 0) ? ", sin dueño" : "")}{(g.Any(o => o.PorConfirmar) ? ", por confirmar" : "")}{(g.All(o => o.EnSuCarpeta) ? ", ya en su mes" : "")}");
                 Comparar(c.Caso, "altas y bajas firmadas", esperado.AltasYBajas, plan.Count(p => p.Accion == Accion.AltaOBaja));
                 foreach (var l in r.Constancias) salida.WriteLine($"  {Path.GetFileName(l.Carpeta)}\\{l.Archivo}{(l.EnSuCarpeta ? " (ya estaba)" : "")}");
             }
@@ -1916,6 +1993,30 @@ public class ClientesTests(ITestOutputHelper salida)
         Assert.True(fallas.Count == 0, string.Join("\n", fallas));
     }
 
+    [Fact]
+    public void Junta_firmas_si_tiene_firmados_en_el_mes_o_en_el_anterior()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", conFirmados: false);
+            var octubre = Mes(cliente);
+            // Sin firmados, con la carpeta vacía o con lo que deja el Finder de una Mac al abrirla: no junta firmas.
+            Assert.False(Clientes.JuntaFirmas(cliente, octubre, 10, 2026));
+            File.WriteAllBytes(Path.Combine(Firmados(cliente), ".DS_Store"), [0]);
+            Assert.False(Clientes.JuntaFirmas(cliente, octubre, 10, 2026));
+            // Un firmado en septiembre alcanza: el de octubre puede no haber llegado todavía.
+            var septiembre = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(octubre)!, "PEREZ JUAN SUELDOS SEPTIEMBRE 2026", "RECIBOS FIRMADOS SEPTIEMBRE")).FullName;
+            File.WriteAllBytes(Path.Combine(septiembre, "foto.jpeg"), [0xFF, 0xD8]);
+            Assert.True(Clientes.JuntaFirmas(cliente, octubre, 10, 2026));
+            // Y uno en el mes, aunque el anterior no tenga.
+            File.Delete(Path.Combine(septiembre, "foto.jpeg"));
+            File.WriteAllBytes(Path.Combine(Firmados(cliente), "foto.jpeg"), [0xFF, 0xD8]);
+            Assert.True(Clientes.JuntaFirmas(cliente, octubre, 10, 2026));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
     // El árbol de carpetas del estudio desde la de más arriba, sin archivos (la carpeta «esqueleto-datos» al lado del
     // proyecto, que no va al git porque son los nombres de los clientes): los que no tienen carpeta de noviembre de 2026, y
     // que se ocultan solos, tienen que ser los de su lista, escrita a mano. Sin la carpeta, pasa vacía.
@@ -1931,6 +2032,7 @@ public class ClientesTests(ITestOutputHelper salida)
     }
 
     record Muestra(string Caso, string Cliente, int Mes, int Anio, EnClientes? Clientes, EnSeparar? Separar);
-    record EnClientes(int? Empleados, int? Faltan, int? PorNombre, int? Corregidos, int? HojasDelConsolidado, int? Iniciales, int? ConsolidadoConIniciales, int? DeOtroMes, int? ASuMes, int? AltasYBajas);
+    record EnClientes(int? Empleados, int? Faltan, int? PorNombre, int? Corregidos, int? HojasDelConsolidado, int? Iniciales, int? ConsolidadoConIniciales, int? DeOtroMes, int? ASuMes, int? AltasYBajas,
+        int? Apartados = null);
     record EnSeparar(string Pdf, int? Recibos, int? PorNombre, int? Faltan);
 }

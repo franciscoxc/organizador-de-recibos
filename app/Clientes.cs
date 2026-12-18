@@ -66,8 +66,9 @@ public record Revision(string Cliente, int Mes, int Anio, string? CarpetaMes, No
 // Anio: el suyo (ver AnioDe). Cuils: de quién es, con la nómina de su mes si se encontró su carpeta (el que se fue antes
 // no está en la del mes que se revisa), y si no con la de este. PorConfirmar: el período salió del texto que trae pegado
 // un escaneo (el del escáner, que a veces lee mal) y todavía no lo leyó la app. EnSuCarpeta: ya está en los firmados de
-// su mes, con su nombre.
-public record DeOtroMes(Hallazgo Hoja, int Mes, int Anio, List<string> Cuils, bool PorConfirmar = false, bool EnSuCarpeta = false);
+// su mes, con su nombre. Entero: todas las hojas de su archivo son de otro mes, así que el archivo entero está mal
+// ubicado y se puede apartar (ver Planear).
+public record DeOtroMes(Hallazgo Hoja, int Mes, int Anio, List<string> Cuils, bool PorConfirmar = false, bool EnSuCarpeta = false, bool Entero = false);
 
 // Lo que se puede llevar a su mes: las hojas de otro mes de un empleado, y el PDF que se arma con ellas, derechas y con
 // contraste como los corregidos. Archivo: su nombre («PEREZ JUAN 09 2026.pdf»). Carpeta: los firmados de ese mes, los que
@@ -79,9 +80,13 @@ public record ASuMes(Empleado Empleado, int Mes, int Anio, string Archivo, strin
     public string? Ruta => Carpeta is null ? null : Path.Combine(Carpeta, Archivo);
 }
 
-// Acomodar: el original de la carpeta de descargas pasa a «Acomodados», una vez guardados sus recibos (ver Descargas).
+// Acomodar: un original pasa aparte, sin borrarse, una vez guardados sus recibos donde van: el de la carpeta de descargas,
+// a «Acomodados» (ver Descargas); el mal ubicado de los firmados, a «MAL UBICADOS» en la carpeta del mes (ver Planear).
 // AltaOBaja: una constancia firmada, a la carpeta de las altas y bajas de su mes.
 public enum Accion { Carpeta, Corregido, Iniciales, Consolidado, Lista, ASuMes, Acomodar, AltaOBaja }
+
+// Lo que se puede hacer con un archivo mal ubicado de los firmados (ver Clientes.QueHacer).
+public enum ConMalUbicado { Nada, Llevar, Quitar }
 
 public record Escritura(Accion Accion, string Ruta, Empleado? Empleado, List<Hallazgo> Hojas);
 
@@ -190,6 +195,9 @@ public static class Clientes
     static readonly string[] Meses = ["ENERO", "FEBRERO", "MARZO", "ABRIL", "MAYO", "JUNIO", "JULIO", "AGOSTO", "SEPTIEMBRE", "OCTUBRE", "NOVIEMBRE", "DICIEMBRE"];
     static readonly string[] Imagenes = [".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".tif", ".tiff", ".heic", ".webp"];
     const string Encabezado = "Recibos firmados que faltan";
+    /// <summary>Adonde pasan, adentro de la carpeta del mes, los recibos de otro mes que se sacan de los firmados. Lo que
+    /// está ahí no se revisa.</summary>
+    public const string MalUbicados = "MAL UBICADOS";
 
     /// <summary>La carpeta de los clientes elegida, llevada a otro año: el estudio arma una por año y la ruta lo
     /// nombra («…\CLIENTES 2026\…»). Sin año en la ruta, queda igual.</summary>
@@ -260,6 +268,18 @@ public static class Clientes
             ?? meses.FirstOrDefault(m => MesSinAnio(m) is { } x && x == (mes, anio));
     }
 
+    /// <summary>Si el cliente tiene algún firmado en la carpeta de este mes («carpetaMes») o en la del anterior. A muchos
+    /// clientes el estudio les liquida los sueldos pero no les junta las firmas: en noviembre de 2026, 27 de los 68 con
+    /// carpeta del mes no tenían firmados ni ese mes ni el anterior, y se veían todos los meses en amarillo.</summary>
+    public static bool JuntaFirmas(string cliente, string carpetaMes, int mes, int anio)
+    {
+        // Sin los que empiezan con punto: el Finder de una Mac deja un .DS_Store en cada carpeta que abre.
+        static bool Tiene(string? carpeta) => carpeta is not null
+            && Subcarpetas(carpeta).Where(EsDeFirmados).Any(f => Archivos(f).Any(a => !a.Name.StartsWith('.')));
+        var (antes, suAnio) = mes == 1 ? (12, anio - 1) : (mes - 1, anio);
+        return Tiene(carpetaMes) || Tiene(CarpetaDelMes(suAnio == anio ? cliente : RaizDelAnio(cliente, suAnio), antes, suAnio));
+    }
+
     static bool EsDeUnAnio(string carpeta) => Regex.IsMatch(carpeta, @"^\s*(19|20)\d{2}\s*$");
     static readonly Regex MesSuelto = new($@"\b({string.Join("|", Meses)}|SETIEMBRE)\b");
 
@@ -285,10 +305,16 @@ public static class Clientes
     internal static bool EsImagen(FileInfo f) => Imagenes.Contains(f.Extension.ToLowerInvariant());
     static bool EsNomina(FileInfo f) => EsPdf(f) && Normal(f.Name).Contains("NOMINA");
 
-    // Sin los ocultos ni los del sistema (Thumbs.db), y sin frenarse en una subcarpeta sin permiso.
+    // Sin los ocultos ni los del sistema (Thumbs.db), y sin frenarse en una subcarpeta sin permiso. Sin lo que se apartó a
+    // «MAL UBICADOS»: se sacó de los firmados justamente para que no cuente.
     internal static List<FileInfo> Archivos(string carpeta)
     {
-        try { return new DirectoryInfo(carpeta).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList(); }
+        var aparte = $"{Path.DirectorySeparatorChar}{MalUbicados}{Path.DirectorySeparatorChar}";
+        try
+        {
+            return new DirectoryInfo(carpeta).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
+                .Where(f => !f.FullName.Contains(aparte, StringComparison.OrdinalIgnoreCase)).ToList();
+        }
         catch { return []; }
     }
 
@@ -996,6 +1022,9 @@ public static class Clientes
     {
         var otros = new List<DeOtroMes>();
         var llevar = new List<ASuMes>();
+        // Los archivos con todas sus hojas de otro mes. Uno que además trae hojas de este (un escaneo mezclado) no se aparta.
+        var enteros = ajenos.GroupBy(a => a.Hoja.Ruta, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == g.First().Hojas)
+            .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var delMes in ajenos.GroupBy(a => a.Mes))
         {
             var suMes = delMes.Key;
@@ -1035,7 +1064,8 @@ public static class Clientes
             }
             foreach (var (h, cuils, porConfirmar) in paginas)
                 otros.Add(new(h, suMes, suAnio, cuils, porConfirmar,
-                    EnSuCarpeta: !porConfirmar && cuils.Count > 0 && cuils.All(c => llevar.Any(l => l.Empleado.Cuil == c && l.Mes == suMes && l.EnSuCarpeta))));
+                    EnSuCarpeta: !porConfirmar && cuils.Count > 0 && cuils.All(c => llevar.Any(l => l.Empleado.Cuil == c && l.Mes == suMes && l.EnSuCarpeta)),
+                    Entero: enteros.Contains(h.Ruta)));
         }
         return (otros, llevar);
     }
@@ -1123,10 +1153,12 @@ public static class Clientes
     static string RutaLista(string firmados, Revision r) => Path.Combine(firmados, $"FALTAN RECIBOS FIRMADOS {r.Mes:00} {r.Anio}.txt");
 
     /// <summary>Lo que se guardaría en la carpeta del cliente. Nunca un archivo que ya existe, salvo el consolidado, que se
-    /// completa con los que le faltan. La única carpeta que
-    /// puede crear es la de los firmados del mes, y solo si hay recibos para poner adentro. Las iniciales, solo
-    /// para los que eligió el usuario entre los que no tienen el firmado.</summary>
-    public static List<Escritura> Planear(Revision r, IReadOnlySet<string> conIniciales, bool aSuMes = false)
+    /// completa con los que le faltan. Las carpetas que crea son las de adonde va algo: la de los firmados del mes, solo si
+    /// hay recibos para poner adentro, los firmados de otro mes, las altas y bajas, «MAL UBICADOS». Las iniciales, solo
+    /// para los que eligió el usuario entre los que no tienen el firmado. «malUbicados»: los archivos de los firmados con
+    /// recibos de otro mes que eligió el usuario; lo suyo se lleva a su mes, y si el archivo entero es de otro mes, pasa
+    /// aparte (ver SeAparta). Los demás originales quedan donde están.</summary>
+    public static List<Escritura> Planear(Revision r, IReadOnlySet<string> conIniciales, IReadOnlySet<string>? malUbicados = null)
     {
         var plan = new List<Escritura>();
         if (r.Nomina is null) return plan;
@@ -1164,11 +1196,11 @@ public static class Clientes
             // Todo lo que se guarda va a la carpeta de los firmados, que es lo que manda el cliente.
         }
 
-        // Los recibos de otro mes, si se pidió llevarlos: cada uno a los firmados de su mes, derecho, con contraste y con su
+        // Los recibos de otro mes de los archivos elegidos: cada uno a los firmados de su mes, derecho, con contraste y con su
         // nombre, como los corregidos. Y siempre las altas y bajas firmadas, igual, a la carpeta de las altas y bajas. Si esa
-        // carpeta todavía no está, se crea antes. Lo que ya está ahí no se toca. Los originales quedan donde están, como
-        // todos: la app no borra ni mueve los archivos del cliente.
-        foreach (var l in (aSuMes ? r.ALlevar : []).Concat(r.Constancias).Where(l => l.Ruta is not null && !l.EnSuCarpeta))
+        // carpeta todavía no está, se crea antes. Lo que ya está ahí no se toca.
+        var elegidos = malUbicados ?? new HashSet<string>();
+        foreach (var l in LoQueTraen(r, elegidos).Concat(r.Constancias).Where(l => l.Ruta is not null && !l.EnSuCarpeta))
         {
             if (!Libre(l.Ruta!)) continue;
             var suCarpeta = l.Carpeta!;
@@ -1210,6 +1242,18 @@ public static class Clientes
         var crear = r.Firmados is null && plan.Any(p => p.Ruta.StartsWith(firmados + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
         if (crear) plan.Insert(0, new(Accion.Carpeta, firmados, null, []));
 
+        // Los elegidos que son enteros de otro mes, con todo lo suyo ya en su mes o guardándose ahora: el original pasa a
+        // «MAL UBICADOS», adentro de la carpeta del mes, sin borrarse. Después de lo que se arma con sus hojas.
+        var vanAhora = plan.Where(p => p.Accion == Accion.ASuMes).Select(p => p.Ruta).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var apartar = r.OtrosMeses.Select(o => o.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(ruta => elegidos.Contains(ruta) && SeAparta(r, ruta, l => l.EnSuCarpeta || l.Ruta is { } d && vanAhora.Contains(d))).ToList();
+        if (apartar.Count > 0)
+        {
+            var aparte = Path.Combine(r.CarpetaMes!, MalUbicados);
+            if (!Directory.Exists(aparte)) plan.Add(new(Accion.Carpeta, aparte, null, []));
+            plan.AddRange(apartar.Select(ruta => new Escritura(Accion.Acomodar, ruta, null, DelArchivo(r, ruta).Select(o => o.Hoja).ToList())));
+        }
+
         // La lista de los que faltan, en la carpeta de los firmados: nueva si falta alguien o si la carpeta es
         // nueva, o la vieja de la app cuando ya no dice lo mismo. Su texto se arma al escribirla, después de
         // los recibos: así ya cuenta los que llevan iniciales.
@@ -1222,6 +1266,31 @@ public static class Clientes
         }
         return plan;
     }
+
+    // Las hojas de otro mes de un archivo de los firmados.
+    static List<DeOtroMes> DelArchivo(Revision r, string ruta) =>
+        r.OtrosMeses.Where(o => o.Hoja.Ruta.Equals(ruta, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>Si un archivo de los firmados se puede apartar a «MAL UBICADOS»: todas sus hojas son de otro mes, se sabe
+    /// de quién es cada recibo, y cada uno está en los firmados de su mes («enSuMes»). Así el original sale de los firmados
+    /// sin que se pierda nada de lo que trae.</summary>
+    static bool SeAparta(Revision r, string ruta, Func<ASuMes, bool> enSuMes) =>
+        DelArchivo(r, ruta) is { Count: > 0 } hojas && hojas.All(o => o.Entero && !o.PorConfirmar && o.Cuils.Count > 0
+            && o.Cuils.All(c => r.ALlevar.Any(l => l.Empleado.Cuil == c && l.Mes == o.Mes && enSuMes(l))));
+
+    /// <summary>Los recibos para su mes de los dueños de lo que traen estos archivos. Por el dueño y el mes, no por las
+    /// hojas: una foto repetida (la misma imagen en dos archivos) va una sola vez en lo que se lleva, con la hoja del otro.</summary>
+    public static IEnumerable<ASuMes> LoQueTraen(Revision r, IReadOnlySet<string> rutas) => r.ALlevar.Where(l =>
+        r.OtrosMeses.Any(o => rutas.Contains(o.Hoja.Ruta) && !o.PorConfirmar && o.Mes == l.Mes && o.Cuils.Contains(l.Empleado.Cuil)));
+
+    /// <summary>Qué se puede hacer con un archivo de los firmados que trae recibos de otro mes. Llevar: alguno todavía no
+    /// está en su mes y tiene adónde ir; se guarda allá y, si el archivo entero es de otro mes, después pasa aparte. Quitar:
+    /// todo lo suyo ya está en su mes, y el archivo pasa aparte. Nada: no se sabe de quién es, falta confirmar el mes, no
+    /// está la carpeta de su mes, o trae también hojas de este mes y lo demás ya está en su lugar.</summary>
+    public static ConMalUbicado QueHacer(Revision r, string ruta) =>
+        LoQueTraen(r, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ruta }).Any(l => !l.EnSuCarpeta && l.Ruta is not null) ? ConMalUbicado.Llevar
+        : SeAparta(r, ruta, l => l.EnSuCarpeta) ? ConMalUbicado.Quitar
+        : ConMalUbicado.Nada;
 
     public static string Consolidado(string firmados, Revision r) => Path.Combine(firmados, $"{r.Cliente} RECIBOS FIRMADOS {r.Mes:00} {r.Anio}.pdf");
 
@@ -1349,6 +1418,16 @@ public static class Clientes
         if (e.Accion == Accion.Consolidado)
         {
             await Consolidar(e, r, corregir);
+            return;
+        }
+        // El original mal ubicado, aparte. Se mira de nuevo que lo suyo esté en su mes: si no se pudo guardar, no se mueve.
+        // Nunca pisa otro del mismo nombre, y no se borra nada.
+        if (e.Accion == Accion.Acomodar)
+        {
+            if (!SeAparta(r, e.Ruta, l => l.Ruta is { } d && File.Exists(d))) throw new IOException("lo que trae no está en su mes: queda donde está");
+            var aparte = Path.Combine(r.CarpetaMes!, MalUbicados);
+            if (!Directory.Exists(aparte)) throw new IOException($"no está la carpeta {MalUbicados}");
+            File.Move(e.Ruta, Descargas.Libre(Path.Combine(aparte, Path.GetFileName(e.Ruta))));
             return;
         }
         // Sin el CUIL en las palabras clave: con él, una revisión que la encontrara entre los firmados la contaría como el

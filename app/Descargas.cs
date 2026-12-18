@@ -401,7 +401,7 @@ public static class Descargas
     }
 
     // Si ya hay un archivo con ese nombre, el mismo con « (2)», « (3)»… como hace el Explorador.
-    static string Libre(string ruta)
+    internal static string Libre(string ruta)
     {
         if (!File.Exists(ruta)) return ruta;
         var (carpeta, nombre, extension) = (Path.GetDirectoryName(ruta)!, Path.GetFileNameWithoutExtension(ruta), Path.GetExtension(ruta));

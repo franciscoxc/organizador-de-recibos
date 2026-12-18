@@ -25,8 +25,10 @@ public partial class Ventana
     static readonly string MemoriaAnterior = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName, "lecturas-3.json");
     // Rojo: falta el recibo. Amarillo (el de la carpeta del ícono, con la marca oscura para que se lea): está el recibo
     // y falta la firma. Azul: todavía se está leyendo. Violeta: lo firmó el estudio con las iniciales.
+    // Naranja: los recibos de otro mes que llegaron entre los firmados (el naranja de Fluent, con su fondo apenas teñido).
     static readonly SolidColorBrush Amarillo = new(Color.FromRgb(0xEB, 0xB4, 0x1C)), TintaOscura = new(Color.FromRgb(0x3D, 0x2C, 0x00)),
-        Azul = new(Color.FromRgb(0x2B, 0x6C, 0xB0)), Violeta = new(Color.FromRgb(0x87, 0x64, 0xB8));
+        Azul = new(Color.FromRgb(0x2B, 0x6C, 0xB0)), Violeta = new(Color.FromRgb(0x87, 0x64, 0xB8)),
+        Naranja = new(Color.FromRgb(0xCA, 0x50, 0x10)), FondoNaranja = new(Color.FromArgb(0x1F, 0xCA, 0x50, 0x10));
     const string Reloj = "\uE823", Pregunta = "\uE897", Raya = "\uE738", Lapiz = "\uE70F", Disquete = "\uE74E", Portapapeles = "\uE77F";
     const double AltoRenglon = 38;
 
@@ -55,9 +57,9 @@ public partial class Ventana
     readonly Dictionary<string, FilaCliente> porCliente = new(StringComparer.OrdinalIgnoreCase);
     // «carpeta del cliente|CUIL» de los que el usuario eligió para estamparles las iniciales. Nada viene marcado.
     readonly HashSet<string> elegidos = [];
-    // Los clientes (su carpeta) cuyos recibos de otro mes el usuario pidió llevar a su mes. Tampoco viene marcado.
-    readonly HashSet<string> aSuMes = new(StringComparer.OrdinalIgnoreCase);
-    // El renglón de cada recibo que se lleva a su mes, por la ruta adonde va: ahí acusa recibo al guardarse.
+    // Los archivos de los firmados con recibos de otro mes que el usuario eligió llevar a su mes o quitar. Tampoco viene marcado.
+    readonly HashSet<string> malUbicados = new(StringComparer.OrdinalIgnoreCase);
+    // El renglón de cada archivo mal ubicado, por su ruta: ahí acusa recibo al pasar aparte.
     readonly Dictionary<string, (TextBlock Marca, TextBlock Texto)> lineasOtroMes = new(StringComparer.OrdinalIgnoreCase);
     // Los clientes ocultos del mes, por el nombre de su carpeta: no se leen ni cuentan. Van en un archivo por mes, al lado
     // de la memoria de lecturas pero aparte: esa se borra para releer todo con el OCR, y la lista no se tiene que ir con ella.
@@ -65,6 +67,10 @@ public partial class Ventana
     // Los que no tienen carpeta del mes se ocultan solos, por su ruta y sin guardarlo: casi todos son clientes cuyos sueldos
     // no lleva el estudio, con la estructura copiada de otro. Si la carpeta aparece, la próxima revisión ya los muestra.
     readonly HashSet<string> sinCarpeta = new(StringComparer.OrdinalIgnoreCase);
+    // Los que no tienen firmados ni en el mes ni en el anterior también se ocultan solos, por su ruta: el estudio les liquida
+    // los sueldos pero no les junta las firmas. Apenas mandan uno, se ven. Su ojo los muestra igual en el mes (mostrados,
+    // por el nombre: van al archivo de los ocultos con un «+» adelante), para el último recurso de las iniciales.
+    readonly HashSet<string> sinFirmas = new(StringComparer.OrdinalIgnoreCase), mostrados = new(StringComparer.OrdinalIgnoreCase);
     bool viendoOjos, resumenListo; // el ojo de la barra está abierto; la primera pasada terminó y hay resumen del mes
     // Los que la primera pasada todavía no leyó: si se vuelve a mostrar uno de esos, lo lee ella cuando le toque.
     readonly HashSet<string> porRevisar = new(StringComparer.OrdinalIgnoreCase);
@@ -73,7 +79,7 @@ public partial class Ventana
     const string GlifoOjo = "\uE890";
     static string OcultosFile(int mes, int anio) =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), AppName, $"ocultos-{anio}-{mes:00}.txt");
-    bool EsOculto(FilaCliente f) => ocultos.Contains(f.Nombre) || sinCarpeta.Contains(f.Ruta);
+    bool EsOculto(FilaCliente f) => ocultos.Contains(f.Nombre) || sinCarpeta.Contains(f.Ruta) || sinFirmas.Contains(f.Ruta) && !mostrados.Contains(f.Nombre);
     bool SeVe(FilaCliente f) => viendoOjos || !EsOculto(f); // con el ojo de la barra abierto se ven todos
     // Lo que se guarda: el de todos los clientes (el botón de abajo) y el del cliente elegido (su panel).
     List<(FilaCliente Fila, Escritura E, TextBlock Marca, TextBlock Texto)> plan = [], planCliente = [];
@@ -581,12 +587,19 @@ public partial class Ventana
         porRevisar.Clear();
         ocultos.Clear();
         sinCarpeta.Clear();
-        try { ocultos.UnionWith(File.ReadAllLines(OcultosFile(mes, anio)).Select(l => l.Trim()).Where(l => l.Length > 0)); }
+        sinFirmas.Clear();
+        mostrados.Clear();
+        try
+        {
+            foreach (var l in File.ReadAllLines(OcultosFile(mes, anio)).Select(l => l.Trim()).Where(l => l.Length > 0))
+                if (l.StartsWith('+')) mostrados.Add(l[1..]);
+                else ocultos.Add(l);
+        }
         catch { } // ese mes no tiene ocultos
         PintarOjoBarra(animar: false);
         MostrarIcono();
         elegidos.Clear();
-        aSuMes.Clear();
+        malUbicados.Clear();
         Opacidad(clientesCartel, 0);
         guardar.IsEnabled = false;
         sinRaiz.Visibility = Visibility.Collapsed;
@@ -623,14 +636,17 @@ public partial class Ventana
         await PrepararLector();
         try
         {
-            // Los que no tienen carpeta del mes, antes de armar la lista: así no aparecen para irse enseguida.
-            var (clientes, sinMes) = await Task.Run(() =>
+            // Los que no tienen carpeta del mes ni firmados, antes de armar la lista: así no aparecen para irse enseguida.
+            var (clientes, sinMes, sinFirmados) = await Task.Run(() =>
             {
                 var todos = Clientes.ConSueldos(raiz, anio);
-                return (todos, todos.Where(c => Clientes.CarpetaDelMes(c, mes, anio) is null).ToList());
+                var delMes = todos.ToDictionary(c => c, c => Clientes.CarpetaDelMes(c, mes, anio));
+                return (todos, todos.Where(c => delMes[c] is null).ToList(),
+                    todos.Where(c => delMes[c] is { } m && !Clientes.JuntaFirmas(c, m, mes, anio)).ToList());
             }, corte);
             if (g != generacionClientes) return;
             sinCarpeta.UnionWith(sinMes);
+            sinFirmas.UnionWith(sinFirmados);
             EsconderIcono();
             foreach (var (ruta, i) in clientes.Select((c, i) => (c, i))) AgregarFila(ruta, i);
             // Ya están revisados: sin carpeta no hay nada que leer, y con el ojo abierto se ven con su raya.
@@ -1132,9 +1148,8 @@ public partial class Ventana
         else if (firmas > 0) partes.Add(partes.Count > 0 ? (firmas == 1 ? "1 firma" : $"{firmas} firmas") : firmas == 1 ? "falta 1 firma" : $"faltan {firmas} firmas");
         // Los recibos de otro mes que están entre los firmados: no cuentan, y se dice de qué mes son. Antes que lo demás:
         // al final, en un renglón con varias cosas («faltan 8 firmas · 1 sin identificar · 2 ilegibles…») quedaba cortado.
-        // Los que ya están en su carpeta no cuentan: eso ya se resolvió.
-        if (DeQueMeses(r.DeOtroMesPendientes) is { } ajenos) partes.Add(r.DeOtroMesPendientes.Select(o => o.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1
-            ? $"hay un recibo de {ajenos}" : $"hay recibos de {ajenos}");
+        // También los que su mes ya tiene: siguen en la carpeta equivocada, y sin decirlo parecía que no se los leía.
+        if (DeQueMeses(r.OtrosMeses) is { } ajenos) partes.Add(r.OtrosMeses.Count == 1 ? $"1 recibo de {ajenos} mal ubicado" : $"{r.OtrosMeses.Count} recibos de {ajenos} mal ubicados");
         if (sinLeer > 0) partes.Add($"{sinLeer} sin identificar");
         if (mirar > 0) partes.Add(mirar == 1 ? "1 ilegible, revisar" : $"{mirar} ilegibles, revisar");
         var texto = string.Join(" · ", partes);
@@ -1177,7 +1192,7 @@ public partial class Ventana
                     ? "Queda 1 hoja difícil por leer de este cliente. Para firmar iniciales, esperá a que termine: el firmado puede estar ahí."
                     : $"Quedan {f.Dificiles} hojas difíciles por leer de este cliente. Para firmar iniciales, esperá a que terminen: el firmado puede estar ahí."));
             // Lo de otro mes va arriba de todo: es un aviso, y explica por qué a alguno le falta el suyo.
-            if (r.DeOtroMesPendientes.Any()) lista.Add(SeccionOtroMes(f, r));
+            if (r.OtrosMeses.Count > 0) lista.Add(RecuadroMalUbicados(f, r));
             if (Clientes.NoMandoNada(r)) lista.Add(UltimoRecurso(f));
             if (r.Nomina is not null) lista.Add(Seccion("Empleados"));
             if (r.CarpetaMes is null) lista.Add(Nota($"No encontré la carpeta de {mes.ToLowerInvariant()} adentro de la de sueldos."));
@@ -1210,83 +1225,118 @@ public partial class Ventana
         _ = PlanDelCliente(f, seccion);
     }
 
-    // Los recibos de otro mes, plegados bajo un aviso en rojo. Tocándolo se despliegan, cada uno ya con el nombre y la forma
-    // con que se guardaría (la vista previa, al tocar su nombre), y abajo la casilla para llevarlos a los firmados de su mes.
-    // Nada viene marcado: los lleva «Guardar», con todo lo demás.
-    FrameworkElement SeccionOtroMes(FilaCliente f, Revision r)
+    // Los recibos de otro mes que llegaron entre los firmados, en un recuadro naranja arriba de todo: de qué mes son, y cada
+    // archivo con su casilla. «Llevar» guarda lo suyo en los firmados de su mes, derecho y con contraste; «Quitar», cuando su
+    // mes ya lo tiene. Con los dos, el original pasa a «MAL UBICADOS», en la carpeta del mes: no se borra nada. Nada viene
+    // marcado, y nada se mueve hasta «Guardar». Antes eran una sección plegada en rojo, solo con los que faltaban en su mes:
+    // el 17/12/2026 un cliente mandó otra vez los de octubre como si fueran los de noviembre, octubre ya los tenía, y la app
+    // no decía nada; parecía que no los reconocía.
+    FrameworkElement RecuadroMalUbicados(FilaCliente f, Revision r)
     {
-        const string Rojo = "SystemFillColorCriticalBrush";
-        var titulo = new TextBlock { Text = "ENCONTRÉ RECIBOS DE OTRO MES", FontSize = 11, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        titulo.SetResourceReference(TextBlock.ForegroundProperty, Rojo);
-        var giro = new RotateTransform();
-        var chevron = new TextBlock
-        {
-            Text = "\uE76C", FontFamily = (FontFamily)FindResource("Iconos"), FontSize = 9, Margin = new(6, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center,
-            RenderTransformOrigin = new(0.5, 0.5), RenderTransform = giro,
-        };
-        chevron.SetResourceReference(TextBlock.ForegroundProperty, Rojo);
-        var fila = new StackPanel { Orientation = Orientation.Horizontal, Background = Brushes.Transparent, Children = { titulo, chevron } };
-        var cabeza = new Button { Style = (Style)FindResource("Llano"), Content = fila, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 12, 0, 4) };
-        AutomationProperties.SetName(cabeza, "Encontré recibos de otro mes");
-
-        var cuerpo = new StackPanel();
-        var caja = new Border { Height = 0, ClipToBounds = true, Child = cuerpo };
         var mes = Clientes.NombreMes(r.Mes).ToLowerInvariant();
-        foreach (var l in r.ALlevar.Where(l => !l.EnSuCarpeta))
-        {
-            var texto = Path.GetFileNameWithoutExtension(l.Archivo) + (l.Hojas.Count > 1 ? $" ({l.Hojas.Count} hojas)" : "")
-                + (l.PorNombre ? " · encontrado por el nombre, revisar" : "")
-                + (l.Carpeta is null ? $" · no encontré la carpeta de {Clientes.NombreMes(l.Mes).ToLowerInvariant()}" : "");
-            var (linea, marca, t) = LineaPlan(texto, l.Ruta ?? l.Archivo);
-            cuerpo.Children.Add(ConPrevia(linea, ComoQueda(r, new(Accion.ASuMes, l.Ruta ?? l.Archivo, l.Empleado, l.Hojas)), tooltip: "Ver cómo va a quedar", aire: 0));
-            if (l.Ruta is { } ruta) lineasOtroMes[ruta] = (marca, t);
-        }
-        // Los que no se pueden llevar: de nadie de la nómina, o con el mes todavía por confirmar.
-        foreach (var g in r.DeOtroMesPendientes.Where(o => o.PorConfirmar || o.Cuils.Count == 0).GroupBy(o => o.Hoja.Ruta, StringComparer.OrdinalIgnoreCase))
-        {
-            var hojas = g.First().Hoja.Hoja > 0 ? $", hoja {string.Join(", ", g.Select(o => o.Hoja.Hoja))}" : "";
-            var porQue = g.All(o => o.PorConfirmar) ? "lo estoy releyendo para confirmar el mes" : "no sé de quién es: queda donde está";
-            var (linea, _, _) = LineaPlan($"{Path.GetFileName(g.Key)}{hojas} · {porQue}", g.Key);
-            cuerpo.Children.Add(ConPrevia(linea, Hojas(g.Select(o => o.Hoja).ToList()), aire: 0));
-        }
-        var llevables = r.ALlevar.Where(l => !l.EnSuCarpeta && l.Ruta is not null).ToList();
-        if (llevables.Count > 0)
-        {
-            var carpetas = llevables.Select(l => l.Carpeta!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var dondeVan = carpetas.Count == 1
-                ? $"en «{Path.GetFileName(carpetas[0])}», en la carpeta de {Clientes.NombreMes(llevables[0].Mes).ToLowerInvariant()}"
-                : "en los firmados de su mes";
-            var casilla = new CheckBox
-            {
-                Content = "Moverlos a donde corresponde", FontSize = 12, Margin = new(0, 8, 0, 4), IsChecked = aSuMes.Contains(f.Ruta),
-                ToolTip = $"Al guardar, quedan derechos, con más contraste y con su nombre {dondeVan}, sin pisar nada. Los originales quedan donde están.",
-            };
-            // Checked y Unchecked, no Click: tildada con UI Automation, Click no se dispara (ver la casilla de las iniciales).
-            void Cambio(object _, RoutedEventArgs __)
-            {
-                if (casilla.IsChecked == true) aSuMes.Add(f.Ruta);
-                else aSuMes.Remove(f.Ruta);
-                if (elegida == f && muestra == Muestra.Cliente && paraGuardar is { } destino) _ = PlanDelCliente(f, destino);
-            }
-            casilla.Checked += Cambio;
-            casilla.Unchecked += Cambio;
-            cuerpo.Children.Add(casilla);
-        }
+        var suyos = DeQueMeses(r.OtrosMeses)!;
+        var uno = r.OtrosMeses.Count == 1;
+        var titulo = new TextBlock { Text = uno ? "Recibo mal ubicado en la carpeta" : "Recibos mal ubicados en la carpeta", FontSize = 13, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+        titulo.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
+        var dice = uno ? $"Corresponde a {suyos}: no cuenta para {mes}." : $"Corresponden a {suyos}: no cuentan para {mes}.";
+        if (r.OtrosMeses.All(o => o.EnSuCarpeta))
+            dice += r.OtrosMeses.Select(o => o.Mes).Distinct().Count() > 1 ? (uno ? " Su mes ya lo tiene guardado." : " Sus meses ya los tienen guardados.")
+                : $" {char.ToUpper(suyos[0])}{suyos[1..]} ya {(uno ? "lo tiene guardado" : "los tiene guardados")}.";
+        var textos = new StackPanel { Children = { titulo, Nota(dice) } };
 
-        // Se despliega con un resorte y el chevron gira para abajo; al llegar, el alto queda libre, para que crezca con las
-        // vistas previas que se abran adentro. Al apretar, el chevron ya empieza a girar.
-        var abierta = false;
-        Hundir(cabeza, 0.97, apretado => Resorte.Animar((giro, "giro"), (abierta ? 90 : 0) + (apretado ? (abierta ? -20 : 20) : 0), v => giro.Angle = v, rigidez: 420, rebote: 0.3));
-        cabeza.Click += (_, _) =>
+        // Cómo se llama cada uno: como en el PDF que le arma la app en su mes, o como en la nómina.
+        string Quien(string cuil) => r.ALlevar.FirstOrDefault(l => l.Empleado.Cuil == cuil) is { } l
+            ? Regex.Replace(Path.GetFileNameWithoutExtension(l.Archivo), @"\s\d{2}\s\d{4}$", "")
+            : r.Renglones.FirstOrDefault(x => x.Empleado.Cuil == cuil)?.Nombre ?? cuil;
+        var casillas = new List<CheckBox>();
+        bool hayLlevar = false, hayQuitar = false;
+        foreach (var g in r.OtrosMeses.GroupBy(o => o.Hoja.Ruta, StringComparer.OrdinalIgnoreCase))
         {
-            abierta = !abierta;
-            Resorte.Animar((giro, "giro"), abierta ? 90 : 0, v => giro.Angle = v, rigidez: 300, rebote: 0.3);
-            cuerpo.Measure(new Size(Math.Max(200, panelLista.ActualWidth - 24), double.PositiveInfinity));
-            Resorte.Animar((caja, "alto"), abierta ? cuerpo.DesiredSize.Height : 0, v => caja.Height = Math.Max(0, v),
-                desde: double.IsNaN(caja.Height) ? caja.ActualHeight : null, rigidez: 260, rebote: 0.1,
-                alLlegar: () => { if (abierta) caja.Height = double.NaN; });
+            var ruta = g.Key;
+            var hojas = g.ToList();
+            var que = Clientes.QueHacer(r, ruta);
+            var suMes = DeQueMeses(hojas)!;
+            var llevados = Clientes.LoQueTraen(r, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ruta }).ToList();
+            var entero = hojas.All(o => o.Entero && !o.PorConfirmar && o.Cuils.Count > 0);
+            var estado = que switch
+            {
+                ConMalUbicado.Llevar => $"no está en {suMes}" + (entero ? "" : ": el archivo trae algo más y queda donde está"),
+                ConMalUbicado.Quitar => $"ya está en {suMes}",
+                _ when hojas.Any(o => o.PorConfirmar) => "lo estoy releyendo para confirmar el mes",
+                _ when hojas.Any(o => o.Cuils.Count == 0) => "no sé de quién es: queda donde está",
+                _ when llevados.Any(l => l.Carpeta is null) => $"no encontré la carpeta de {suMes}",
+                _ => $"ya está en {suMes}, pero el archivo trae algo más: queda donde está",
+            };
+            var cuales = hojas[0].Hoja.Hoja == 0 ? "" : hojas[0].Entero ? (hojas.Count > 1 ? $" ({hojas.Count} hojas)" : "") : $", hoja {string.Join(", ", hojas.Select(o => o.Hoja.Hoja))}";
+            var quienes = string.Join(", ", hojas.SelectMany(o => o.Cuils).Distinct().Select(Quien));
+            var texto = $"{Path.GetFileNameWithoutExtension(ruta)}{cuales}{(quienes.Length > 0 ? $" · {quienes}" : "")} · {estado}"
+                + (llevados.Any(l => l.PorNombre) ? " · encontrado por el nombre, revisar" : "");
+            var (linea, marca, t) = LineaPlan(texto, ruta);
+            marca.Margin = new(0);
+            // Acusa recibo en su renglón cuando el original pasa aparte.
+            lineasOtroMes[ruta] = (marca, t);
+            CheckBox? casilla = null;
+            if (que != ConMalUbicado.Nada)
+            {
+                hayLlevar |= que == ConMalUbicado.Llevar;
+                hayQuitar |= que == ConMalUbicado.Quitar;
+                var esta = new CheckBox
+                {
+                    Content = que == ConMalUbicado.Llevar ? $"Llevar a {suMes}" : "Quitar", FontSize = 12, Margin = new(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Top, IsChecked = malUbicados.Contains(ruta),
+                    ToolTip = que == ConMalUbicado.Quitar ? $"Al guardar, pasa a «{Clientes.MalUbicados}», en la carpeta de {mes}. No se borra nada."
+                        : $"Al guardar, se guarda derecho y con más contraste en los firmados de {suMes}" + (entero ? $", y el original pasa a «{Clientes.MalUbicados}»." : "."),
+                };
+                casilla = esta;
+                AutomationProperties.SetName(esta, $"{esta.Content}: {Path.GetFileName(ruta)}");
+                // Checked y Unchecked, no Click: tildada con UI Automation, Click no se dispara (ver la casilla de las iniciales).
+                void Cambio(object _, RoutedEventArgs __)
+                {
+                    if (esta.IsChecked == true) malUbicados.Add(ruta);
+                    else malUbicados.Remove(ruta);
+                    if (elegida == f && muestra == Muestra.Cliente && paraGuardar is { } destino) _ = PlanDelCliente(f, destino);
+                }
+                esta.Checked += Cambio;
+                esta.Unchecked += Cambio;
+                casillas.Add(esta);
+            }
+            textos.Children.Add(ConPrevia(linea, Hojas(hojas.Select(o => o.Hoja).ToList()), casilla, aire: 1));
+        }
+        if (casillas.Count > 0)
+        {
+            var aparte = $"a «{Clientes.MalUbicados}», en la carpeta de {mes}. No se borra nada.";
+            var nota = Nota(hayLlevar && hayQuitar ? $"«Llevar» los guarda derechos y con más contraste en los firmados de su mes. Con los dos, el original pasa {aparte}"
+                : hayLlevar ? $"«Llevar» los guarda derechos y con más contraste en los firmados de su mes, y el original pasa {aparte}"
+                : $"«Quitar» pasa el original {aparte}");
+            nota.Margin = new(0, 8, 0, 0);
+            textos.Children.Add(nota);
+        }
+        // Como «Firmar todos con iniciales»: tilda las casillas una tras otra, de arriba abajo. Arriba, bajo lo que dice el
+        // recuadro: al final de la lista, con las seis fotos de un cliente, quedaba fuera de la vista y había que bajar a buscarlo.
+        if (casillas.Count > 1)
+        {
+            var todos = !hayLlevar ? $"Quitar los {casillas.Count}" : !hayQuitar ? $"Llevar los {casillas.Count}" : $"Marcar los {casillas.Count}";
+            var boton = new Button { Content = todos, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 8, 0, 4) };
+            boton.Click += (_, _) =>
+            {
+                var tildar = casillas.Any(c => c.IsChecked != true);
+                for (var i = 0; i < casillas.Count; i++)
+                {
+                    var c = casillas[i];
+                    Luego(i * 70, () => c.IsChecked = tildar);
+                }
+                boton.Content = tildar ? "Desmarcar todos" : todos;
+            };
+            textos.Children.Insert(2, boton);
+        }
+        var icono = new TextBlock { Text = Alerta, FontFamily = (FontFamily)FindResource("Iconos"), FontSize = 14, Margin = new(0, 1, 10, 0), Foreground = Naranja, VerticalAlignment = VerticalAlignment.Top };
+        Grid.SetColumn(textos, 1);
+        var recuadro = new Border
+        {
+            CornerRadius = new(8), BorderThickness = new(1), BorderBrush = Naranja, Background = FondoNaranja, Padding = new(12, 10, 12, 12), Margin = new(0, 4, 0, 6),
+            Child = new Grid { ColumnDefinitions = { new ColumnDefinition { Width = GridLength.Auto }, new ColumnDefinition() }, Children = { icono, textos } },
         };
-        return new StackPanel { Children = { cabeza, caja } };
+        return recuadro;
     }
 
     // Un cliente que no mandó ningún firmado: se ofrece armarlos todos con las iniciales del estudio, dicho como lo que es,
@@ -1334,7 +1384,7 @@ public partial class Ventana
         var suyos = ElegidosDe(f);
         guardarCliente.Visibility = Visibility.Collapsed;
         List<Escritura> suyo;
-        var llevar = aSuMes.Contains(f.Ruta);
+        var llevar = malUbicados.ToHashSet(StringComparer.OrdinalIgnoreCase);
         try { suyo = await Task.Run(() => Clientes.Planear(r, suyos, llevar)); }
         catch (Exception ex) { suyo = []; destino.Children.Clear(); destino.Children.Add(Nota($"⚠ {ex.Message}")); }
         if (turno != turnoPlanCliente || elegida != f || muestra != Muestra.Cliente) return;
@@ -1348,8 +1398,8 @@ public partial class Ventana
         foreach (var e in suyo)
             if (e.Empleado is { } emp && ranuras.TryGetValue(emp.Cuil, out var ranura) && EnRenglon(r, e, ranura, conIcono) is { } marca)
                 marcas[e] = (marca, ranura.Debajo);
-        // Lo que se lleva a otro mes acusa recibo en su renglón de la lista de otro mes.
-        foreach (var e in suyo.Where(e => e.Accion == Accion.ASuMes))
+        // El original mal ubicado que pasa aparte acusa recibo en su renglón del recuadro naranja.
+        foreach (var e in suyo.Where(e => e.Accion == Accion.Acomodar))
             if (lineasOtroMes.TryGetValue(e.Ruta, out var linea)) marcas[e] = linea;
         // Si al recalcular ya no va el de alguno, sus íconos se desvanecen.
         foreach (var cuil in iconosPlan.Keys.Except(conIcono).ToList())
@@ -1513,9 +1563,13 @@ public partial class Ventana
         }
         foreach (var e in items.Where(e => e.Accion == Accion.Lista))
             Grupo(Hoja, Path.GetFileNameWithoutExtension(e.Ruta), "", [e], _ => "La lista de los que faltan");
-        // Los originales de la carpeta de descargas que ya tienen todos sus recibos en Z.
+        // Los originales de la carpeta de descargas que ya tienen todos sus recibos en Z. De un cliente, los mal ubicados
+        // de sus firmados, que pasan aparte en la carpeta del mes.
         var acomodar = items.Where(e => e.Accion == Accion.Acomodar).ToList();
-        if (acomodar.Count > 0) Grupo(Carpeta, Descargas.Acomodados, "Pasarán acá los originales, adentro de la carpeta de descargas:", acomodar, e => Path.GetFileName(e.Ruta));
+        if (acomodar.Count > 0 && r is null) Grupo(Carpeta, Descargas.Acomodados, "Pasarán acá los originales, adentro de la carpeta de descargas:", acomodar, e => Path.GetFileName(e.Ruta));
+        else if (acomodar.Count > 0)
+            Grupo(Carpeta, $"{Path.GetFileName(r!.CarpetaMes)} › {Clientes.MalUbicados}", "Pasarán acá los originales mal ubicados, aparte de los firmados:", acomodar,
+                e => Path.GetFileName(e.Ruta));
     }
 
     // Cómo va a quedar cada cosa: el firmado ya derecho y con contraste, la zona de la firma con las iniciales, o el
@@ -1532,6 +1586,8 @@ public partial class Ventana
             return lista;
         },
         Accion.Iniciales => async () => [Imagen(await Task.Run(() => RecorteDeLaFirma(e.Hojas[0])), () => AbrirConIniciales(e.Hojas[0]), maxAlto: 220)],
+        // El mal ubicado, tal cual está: no se le cambia nada, solo de carpeta.
+        Accion.Acomodar when r is not null => Hojas(e.Hojas),
         Accion.Lista => () =>
         {
             var texto = new TextBlock { Text = Clientes.Lista(r!), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new(0, 4, 0, 4) };
@@ -1990,8 +2046,20 @@ public partial class Ventana
         var solo = sinCarpeta.Contains(f.Ruta);
         f.Ojo.IsEnabled = !solo;
         ToolTipService.SetShowOnDisabled(f.Ojo, true);
+        var antes = Clientes.NombreMes(mesElegido == 1 ? 12 : mesElegido - 1).ToLowerInvariant();
+        var sinFirmar = oculto && sinFirmas.Contains(f.Ruta) && !ocultos.Contains(f.Nombre);
         f.Ojo.ToolTip = solo ? $"Sin carpeta de {Clientes.NombreMes(mesElegido).ToLowerInvariant()}: se oculta solo"
+            : sinFirmar ? $"Sin firmados en {antes} ni en {Clientes.NombreMes(mesElegido).ToLowerInvariant()}: se oculta solo. Tocalo para mostrarlo en este mes"
             : oculto ? "Oculto en este mes: tocalo para volver a mostrarlo" : "Ocultarlo en este mes: no se lee ni se cuenta";
+        // Y su renglón dice por qué, como el que no tiene carpeta del mes: como no se revisa, quedaba con el punto azul y nada
+        // más, sin que se supiera por qué no estaba.
+        var desde = $"sin firmados desde {antes}";
+        if (f.Revision is null && f.PorLeer == 0)
+        {
+            if (sinFirmar) f.Detalle.Text = desde;
+            else if (f.Detalle.Text == desde) f.Detalle.Text = "";
+            f.Detalle.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorSecondaryBrush");
+        }
         AutomationProperties.SetName(f.Ojo, $"{(oculto ? "Mostrar" : "Ocultar")} {f.Nombre}");
         if (!animar)
         {
@@ -2039,12 +2107,18 @@ public partial class Ventana
     // todavía no se leyó.
     void CambiarOculto(FilaCliente f)
     {
-        if (!ocultos.Remove(f.Nombre)) ocultos.Add(f.Nombre);
+        if (EsOculto(f))
+        {
+            ocultos.Remove(f.Nombre);
+            if (sinFirmas.Contains(f.Ruta)) mostrados.Add(f.Nombre);
+        }
+        // El que se mostró sin tener firmados vuelve a ocultarse solo.
+        else if (!mostrados.Remove(f.Nombre) || !sinFirmas.Contains(f.Ruta)) ocultos.Add(f.Nombre);
         try
         {
             var archivo = OcultosFile(mesElegido, anioElegido);
             Directory.CreateDirectory(Path.GetDirectoryName(archivo)!);
-            File.WriteAllLines(archivo, ocultos.Order(StringComparer.OrdinalIgnoreCase));
+            File.WriteAllLines(archivo, ocultos.Order(StringComparer.OrdinalIgnoreCase).Concat(mostrados.Order(StringComparer.OrdinalIgnoreCase).Select(n => $"+{n}")));
         }
         catch { } // si no se puede guardar, vale para esta vez
         PintarOjo(f, animar: true);
@@ -2176,13 +2250,13 @@ public partial class Ventana
         planeando = true;
         var filas = porCliente.Values.Where(f => f.Revision is not null && !EsOculto(f)).ToList();
         var porFila = filas.ToDictionary(f => f, ElegidosDe);
-        var llevan = filas.Where(f => aSuMes.Contains(f.Ruta)).ToHashSet();
+        var llevar = malUbicados.ToHashSet(StringComparer.OrdinalIgnoreCase);
         guardarTexto.Text = "Armando la lista…";
         List<(FilaCliente Fila, Escritura E)> nuevo;
         try
         {
             // Planear mira en la carpeta de los clientes qué existe ya: afuera del hilo de la ventana.
-            nuevo = await Task.Run(() => filas.SelectMany(f => Clientes.Planear(f.Revision!, porFila[f], llevan.Contains(f)).Select(e => (f, e))).ToList());
+            nuevo = await Task.Run(() => filas.SelectMany(f => Clientes.Planear(f.Revision!, porFila[f], llevar).Select(e => (f, e))).ToList());
         }
         catch (Exception ex)
         {
@@ -2209,6 +2283,7 @@ public partial class Ventana
             Cuantos(Accion.Corregido, "1 firmado corregido", "firmados corregidos"),
             Cuantos(Accion.Iniciales, "1 con iniciales", "con iniciales"),
             Cuantos(Accion.ASuMes, "1 llevado a su mes", "llevados a su mes"),
+            Cuantos(Accion.Acomodar, "1 mal ubicado apartado", "mal ubicados apartados"),
             Cuantos(Accion.AltaOBaja, "1 alta o baja firmada", "altas y bajas firmadas"),
             Cuantos(Accion.Consolidado, "1 consolidado", "consolidados"),
             Cuantos(Accion.Lista, "1 lista de faltantes", "listas de faltantes"),
