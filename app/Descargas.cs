@@ -6,8 +6,9 @@ using UglyToad.PdfPig;
 
 // La carpeta de descargas: una carpeta de esta PC donde se bajan, como vengan, los recibos firmados de cualquier cliente
 // (fotos de WhatsApp, PDF). La app los lee, encuentra de qué cliente, mes y empleado es cada uno por su CUIL en las nóminas
-// de todos los clientes, y los guarda derechos y con su nombre en los firmados de su cliente y su mes. Los originales pasan a
-// «Acomodados», adentro de la misma carpeta: nada se borra. Lo que no se pudo ubicar queda donde está.
+// de todos los clientes, y los guarda derechos y con su nombre en los firmados de su cliente y su mes. También los papeles de
+// ARCA que se bajan ahí (la nómina, el F931, el VEP…), tal cual, adonde el cliente guarda los de su tipo (ver Documentos). Los
+// originales pasan a «Acomodados», adentro de la misma carpeta: nada se borra. Lo que no se pudo ubicar queda donde está.
 
 /// <summary>Un recibo de la carpeta de descargas con adónde va: el cliente (su carpeta) y el PDF que se arma en su mes.</summary>
 public record Acomodo(string Cliente, ASuMes Recibo);
@@ -19,7 +20,11 @@ public record SinUbicar(Hallazgo Hoja, string PorQue);
 /// recibos (su ruta en Z) adonde van: cuando están todos guardados, el original pasa a «Acomodados». PorLeer: las fotos y
 /// hojas escaneadas que esperan el OCR (en la pasada sin OCR).</summary>
 public record Bandeja(string Carpeta, List<Acomodo> Acomodos, List<SinUbicar> SinUbicar, Dictionary<string, List<string>> Completos, int PorLeer,
-    List<string> Avisos);
+    List<string> Avisos)
+{
+    /// <summary>Los papeles de ARCA de la carpeta con adónde va cada uno (ver Documentos).</summary>
+    public List<Papel> Papeles { get; init; } = [];
+}
 
 public static class Descargas
 {
@@ -156,10 +161,17 @@ public static class Descargas
             (string Tipo, string? Fecha)? Constancia)>();
         var sinUbicar = new List<SinUbicar>();
         var hojas = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var bajados = new List<(FileInfo Archivo, Documento Doc, List<Hallazgo> Hojas)>();
         foreach (var (f, e) in archivos.Zip(leidos))
         {
             if (e is null) continue; // una foto que todavía no se leyó, o un archivo que no se pudo abrir
             hojas[f.FullName] = e.Hojas.Count;
+            // Un papel de ARCA o de la ART va entero, tal cual: se ubica después, con los de todos (ver Ubicar).
+            if (Clientes.EsPdf(f) && e.Hojas.Count > 0 && Documentos.Reconocer(e.Hojas[0].Texto) is { } doc)
+            {
+                bajados.Add((f, doc, e.Hojas.Select((l, i) => new Hallazgo(f.FullName, i + 1, l)).ToList()));
+                continue;
+            }
             var desde = Desde(f.LastWriteTime, hoy);
             for (var i = 0; i < e.Hojas.Count; i++)
             {
@@ -261,8 +273,99 @@ public static class Descargas
             if (suyas.Select(a => a.Hoja.Hoja).Distinct().Count() == cuantas && !sinUbicar.Any(u => u.Hoja.Ruta.Equals(archivo, StringComparison.OrdinalIgnoreCase)))
                 completos[archivo] = suyas.Select(a => adonde[(a.Cliente, a.Mes, a.Anio, a.Empleado.Cuil, a.Constancia)]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
+
+        // Los papeles: de qué cliente es cada uno, por el CUIT de su nómina, y adónde va.
+        var papeles = new List<Papel>();
+        foreach (var (f, doc, suyas) in bajados)
+        {
+            corte.ThrowIfCancellationRequested();
+            if (await Ubicar(f, doc, suyas) is not { } p) continue;
+            // Dos papeles distintos bajados juntos con el mismo nombre (el F931 y su rectificativa): el segundo, con « (2)». Si no,
+            // se guardaba uno solo y el otro original pasaba igual a «Acomodados». El mismo papel bajado dos veces va una vez.
+            if (!p.EnSuCarpeta && papeles.FirstOrDefault(x => !x.EnSuCarpeta && x.Destino.Equals(p.Destino, StringComparison.OrdinalIgnoreCase)) is { } otro
+                && !Documentos.Igual(otro.Doc, p.Doc))
+            {
+                var (dir, nombre, ext) = (Path.GetDirectoryName(p.Destino)!, Path.GetFileNameWithoutExtension(p.Destino), Path.GetExtension(p.Destino));
+                var n = 2;
+                string libre;
+                do libre = Path.Combine(dir, $"{nombre} ({n++}){ext}");
+                while (File.Exists(libre) || papeles.Any(x => x.Destino.Equals(libre, StringComparison.OrdinalIgnoreCase)));
+                p = p with { Destino = libre };
+            }
+            papeles.Add(p);
+            completos[f.FullName] = [p.Destino];
+        }
         return new(carpeta, acomodos.OrderBy(a => Path.GetFileName(a.Cliente), StringComparer.CurrentCultureIgnoreCase).ThenByDescending(a => (a.Recibo.Anio, a.Recibo.Mes))
-            .ThenBy(a => a.Recibo.Archivo).ToList(), sinUbicar, completos, porLeer, avisos.ToList());
+            .ThenBy(a => a.Recibo.Archivo).ToList(), sinUbicar, completos, porLeer, avisos.ToList())
+        {
+            Papeles = papeles.OrderBy(p => Path.GetFileName(p.Cliente), StringComparer.CurrentCultureIgnoreCase).ThenByDescending(p => (p.Doc.Anio, p.Doc.Mes))
+                .ThenBy(p => Path.GetFileName(p.Destino), StringComparer.CurrentCultureIgnoreCase).ToList(),
+        };
+
+        // Un papel va a la carpeta del mes de su período, adonde el cliente tiene el último de su tipo de los tres meses
+        // anteriores, con el nombre de ese llevado a este período (ver Documentos.Destino). Sin ninguno, no se sabe dónde lo
+        // guarda el estudio: queda en la carpeta. Si ya está en su mes (el mismo papel con cualquier nombre, o el mismo
+        // archivo), no se guarda otra vez y el original pasa a «Acomodados».
+        async Task<Papel?> Ubicar(FileInfo f, Documento doc, List<Hallazgo> suyas)
+        {
+            // Con la primera hoja alcanza: con todas, el panel decía «ningún recibo identificado en 3 hojas» en vez del porqué.
+            Papel? No(string porQue)
+            {
+                sinUbicar.Add(new(suyas[0], porQue));
+                return null;
+            }
+            var que = $"es {Documentos.Uno(doc.Tipo)}";
+            if (doc.Cuit is null) return No($"{que}, y no se lee su CUIT");
+            if (doc.Mes == 0) return No($"{que}, y no se lee su período");
+            var mesNombre = Clientes.NombreMes(doc.Mes).ToLowerInvariant();
+            // De quién es: el CUIT de su nómina, la de su mes o una de las dos anteriores (la de su mes puede ser la que se bajó).
+            var clientes = new List<string>();
+            var nominas = new List<(string Cliente, string CarpetaMes, Nomina Nomina)>();
+            foreach (var (m, a) in Documentos.Meses(doc.Mes, doc.Anio, 3))
+            {
+                if (RaizDe(a) is not { } raiz) continue;
+                var indice = await Indice(raiz, m, a, ocr, avisar, corte);
+                nominas.AddRange(indice);
+                clientes = indice.Where(c => c.Nomina.Cuit == doc.Cuit)
+                    .Select(c => Clientes.RaizDelAnio(c.Cliente, doc.Anio)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (clientes.Count > 0) break;
+            }
+            if (clientes.Count == 0)
+            {
+                // La constancia de la ART pedida con el CUIL de una persona: en noviembre de 2026, la de un cliente se pidió con el
+                // de quien entró a la SRT, y decía «sin ART».
+                if (doc.Tipo == Documentos.Alicuota && nominas.FirstOrDefault(c => c.Nomina.Empleados.Any(e => e.Cuil == doc.Cuit)) is { Nomina: { } nomina } deQuien)
+                    return No($"{que} pedida con el CUIL de {Recibos.SinComa(nomina.Empleados.First(e => e.Cuil == doc.Cuit).Nombre)}, empleado de " +
+                        $"{Path.GetFileName(deQuien.Cliente)}: hay que pedirla de nuevo con el CUIT de {Path.GetFileName(deQuien.Cliente)}");
+                return No(doc.Tipo == Documentos.Alicuota
+                    ? $"{que} del CUIT {doc.Cuit}, que no es el de ningún cliente: si es de uno, se pidió con otro CUIT y hay que pedirla de nuevo"
+                    : $"{que} del CUIT {doc.Cuit}, que no está en las nóminas de los clientes");
+            }
+            if (clientes.Count > 1) return No($"{que}, y su CUIT está en la nómina de más de un cliente");
+            var cliente = clientes[0];
+            if (Clientes.CarpetaDelMes(cliente, doc.Mes, doc.Anio) is not { } carpetaMes)
+                return No($"{que} de {mesNombre}, y {Path.GetFileName(cliente)} no tiene carpeta de {mesNombre}");
+            var delMes = Documentos.DeLaCarpeta(carpetaMes);
+            var antes = Documentos.Meses(doc.Mes, doc.Anio, 4).Skip(1)
+                .Select(x => (Carpeta: Clientes.CarpetaDelMes(Clientes.RaizDelAnio(cliente, x.Anio), x.Mes, x.Anio), x))
+                .Where(x => x.Carpeta is not null)
+                .SelectMany(x => Documentos.DeLaCarpeta(x.Carpeta!).Where(d => d.Doc.Cuit == doc.Cuit).Select(d => (d.Doc, d.Ruta, CarpetaMes: x.Carpeta!))).ToList();
+            // La constancia, contra la anterior: lo que cambia por mes, sobre la remuneración del F931 de su mes (el de Z o uno
+            // bajado con ella) o, si todavía no está, del último.
+            var (avisos, paraElCliente) = doc.Tipo != Documentos.Alicuota ? ([], null)
+                : Documentos.Comparar(doc, antes.Where(x => x.Doc.Tipo == Documentos.Alicuota).Select(x => x.Doc).MaxBy(d => (d.Anio, d.Mes, d.Art?.Pedida ?? DateTime.MinValue)),
+                    delMes.Select(d => d.Doc).Concat(bajados.Select(x => x.Doc)).Concat(antes.Select(x => x.Doc))
+                        .Where(d => d.Tipo == Documentos.F931 && d.Cuit == doc.Cuit && d.Art?.ConArt > 0 && d.Anio * 12 + d.Mes <= doc.Anio * 12 + doc.Mes)
+                        .MaxBy(d => (d.Anio, d.Mes, d.Secuencia))?.Art?.ConArt);
+            // Ya está si en su mes hay uno que dice lo mismo (la constancia pedida otro día, también), o el mismo archivo.
+            var ya = delMes.FirstOrDefault(d => Documentos.Igual(d.Doc, doc)).Ruta
+                ?? Clientes.Archivos(carpetaMes).FirstOrDefault(m => m.Length == f.Length && Suma(m) == Suma(f))?.FullName;
+            if (ya is not null) return new(cliente, doc, f.FullName, ya, true, suyas) { Avisos = avisos, ParaElCliente = paraElCliente };
+            // Con ese nombre puede haber otro papel (la rectificativa, o la constancia de un cambio de ART): no se pisa.
+            return Documentos.Destino(doc, carpetaMes, antes) is { } destino
+                ? new(cliente, doc, f.FullName, Libre(destino), false, suyas) { Avisos = avisos, ParaElCliente = paraElCliente }
+                : No($"{que} de {mesNombre} de {Path.GetFileName(cliente)}, y no sé dónde los guarda: no hay ninguno en sus meses anteriores");
+        }
     }
 
     /// <summary>Lo que no se ubicó de un archivo («suyas»: sus hojas sin ubicar), en pocas palabras: de una sola hoja, por
@@ -355,10 +458,20 @@ public static class Descargas
                 plan.Add(new(Accion.Carpeta, l.Carpeta!, null, []));
             plan.Add(new(l.Constancia is null ? Accion.ASuMes : Accion.AltaOBaja, l.Ruta!, l.Empleado, l.Hojas));
         }
+        // Los papeles, tal cual. Si su carpeta no está en el mes (la «SUSS Y SIND» de un mes recién armado), se crea antes.
+        var papeles = b.Papeles.Where(p => cliente is null || p.Cliente.Equals(cliente, StringComparison.OrdinalIgnoreCase)).ToList();
+        foreach (var p in papeles.Where(p => !p.EnSuCarpeta))
+        {
+            if (File.Exists(p.Destino) || plan.Any(x => x.Ruta.Equals(p.Destino, StringComparison.OrdinalIgnoreCase))) continue;
+            var suCarpeta = Path.GetDirectoryName(p.Destino)!;
+            if (!Directory.Exists(suCarpeta) && !plan.Any(x => x.Accion == Accion.Carpeta && x.Ruta.Equals(suCarpeta, StringComparison.OrdinalIgnoreCase)))
+                plan.Add(new(Accion.Carpeta, suCarpeta, null, []));
+            plan.Add(new(Accion.Documento, p.Destino, null, p.Hojas));
+        }
         // Un original pasa a «Acomodados» si todas sus hojas tienen adónde ir y cada recibo con hojas suyas ya está en Z o se
         // guarda en este mismo plan. Uno con alguna hoja sin ubicar queda en la carpeta, a la vista.
-        var vanAhora = plan.Where(p => p.Accion is Accion.ASuMes or Accion.AltaOBaja).Select(p => p.Ruta).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var deEste = suyos.Select(a => a.Recibo.Ruta!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var vanAhora = plan.Where(p => p.Accion is Accion.ASuMes or Accion.AltaOBaja or Accion.Documento).Select(p => p.Ruta).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var deEste = suyos.Select(a => a.Recibo.Ruta!).Concat(papeles.Select(p => p.Destino)).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var (archivo, destinos) in b.Completos)
             if (destinos.Any(deEste.Contains) && destinos.All(d => vanAhora.Contains(d) || EnZ(b, d)))
                 plan.Add(new(Accion.Acomodar, archivo, null, []));
@@ -386,6 +499,12 @@ public static class Descargas
                 // el CUIL (ver Clientes.Escribir).
                 await Clientes.EscribirCorregido(e.Ruta, (l.Constancia is { } tipo ? $"constancia {tipo}" : $"{l.Empleado.Cuil} {l.Mes:00}/{l.Anio}")
                     + string.Concat(e.Hojas.Select(h => " " + Marca(h))), e.Hojas, corregir);
+                return;
+            case Accion.Documento:
+                // Tal cual y sin pisar nada: si ya hay un archivo con ese nombre, falla, y el original queda en la carpeta.
+                var papel = b.Papeles.First(p => string.Equals(p.Destino, e.Ruta, StringComparison.OrdinalIgnoreCase));
+                if (!Directory.Exists(Path.GetDirectoryName(e.Ruta))) throw new IOException($"no está la carpeta {Path.GetFileName(Path.GetDirectoryName(e.Ruta))}");
+                File.Copy(papel.Original, e.Ruta, overwrite: false);
                 return;
             case Accion.Acomodar:
                 // Se mira de nuevo: si un recibo suyo no se pudo guardar, el original no se mueve.

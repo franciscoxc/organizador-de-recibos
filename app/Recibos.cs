@@ -15,7 +15,8 @@ public record Hoja(string Empleador, string Nombre, int Mes, string Anio, Palabr
 public record Empleado(string Cuil, string Nombre);
 
 // La nómina de la declaración jurada de AFIP (F.931): quiénes tienen que tener recibo ese mes.
-public record Nomina(string Ruta, int Mes, string Anio, List<Empleado> Empleados);
+// Cuit: el del empleador, del encabezado (ver CuitDelEmpleador), o null si no se lee.
+public record Nomina(string Ruta, int Mes, string Anio, List<Empleado> Empleados, string? Cuit = null);
 
 // YaEstaban: los recibos que ya tenían su archivo de antes. No se reemplazan. Combinados: los PDF con todos los recibos de
 // un empleador que se armaron o se completaron.
@@ -166,6 +167,11 @@ public static class Recibos
         return (int.Parse(m.Groups[1].Value), m.Groups[2].Value, empleados);
     }
 
+    // El CUIT del empleador: el primero de la hoja que no es de ninguno de sus empleados. Con él, Descargas sabe de qué cliente
+    // es un papel de ARCA (ver Documentos).
+    static string? CuitDelEmpleador(IReadOnlyList<Palabra> ws, List<Empleado> empleados) =>
+        Cuils(string.Join(" ", ws.Select(w => w.Texto))).FirstOrDefault(c => empleados.All(e => e.Cuil != c));
+
     // Un nombre en dos o tres renglones: de arriba abajo y, en cada renglón, de izquierda a derecha.
     static string EnRenglones(IEnumerable<Palabra> ws)
     {
@@ -256,7 +262,7 @@ public static class Recibos
                 var ws = await PalabrasDe(page, ruta, ocr, avisar);
                 if (!EsNomina(ws)) continue;
                 var (mes, anio, empleados) = LeerNomina(ws, msg => avisar($"⚠ {donde}: {msg}"));
-                var n = nomina ??= new Nomina(ruta, mes, anio, []);
+                var n = nomina ??= new Nomina(ruta, mes, anio, [], CuitDelEmpleador(ws, empleados));
                 n.Empleados.AddRange(empleados.Where(e => n.Empleados.All(x => x.Cuil != e.Cuil)));
             }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -343,7 +349,7 @@ public static class Recibos
                         if (EsNomina(ws))
                         {
                             var (mes, anio, empleados) = LeerNomina(ws, msg => avisar($"⚠ {donde}: {msg}"));
-                            var n = nomina ??= new Nomina(ruta, mes, anio, []);
+                            var n = nomina ??= new Nomina(ruta, mes, anio, [], CuitDelEmpleador(ws, empleados));
                             n.Empleados.AddRange(empleados.Where(e => n.Empleados.All(x => x.Cuil != e.Cuil)));
                             continue;
                         }

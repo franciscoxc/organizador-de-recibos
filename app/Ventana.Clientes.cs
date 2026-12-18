@@ -180,31 +180,9 @@ public partial class Ventana
         copiarCarpeta.Click += async (_, _) =>
         {
             if (CarpetaDelPanel() is not { } carpeta) return;
-            for (var intento = 0; intento < 3; intento++)
-            {
-                try
-                {
-                    Clipboard.SetText(carpeta);
-                    Copiado($"Copiada: {carpeta}", Tilde);
-                    return;
-                }
-                catch (ExternalException) { }
-                // ponytail-keep: mirar si quedó igual. Con el portapapeles compartido de la VM (y el del Escritorio remoto),
-                // otro programa abre el portapapeles apenas cambia y SetText tira la excepción aunque ya copió: el botón
-                // decía «no pude copiar» con la dirección ya en el portapapeles.
-                try
-                {
-                    if (Clipboard.GetText() == carpeta)
-                    {
-                        Copiado($"Copiada: {carpeta}", Tilde);
-                        return;
-                    }
-                }
-                catch (ExternalException) { }
-                await Task.Delay(80);
-            }
-            // Lo tiene tomado otro programa: se dice, en vez de hacer como que se copió.
-            Copiado("No pude copiar: otro programa está usando el portapapeles. Probá de nuevo.", Cruz);
+            // Si lo tiene tomado otro programa, se dice, en vez de hacer como que se copió.
+            if (await AlPortapapeles(carpeta)) Copiado($"Copiada: {carpeta}", Tilde);
+            else Copiado("No pude copiar: otro programa está usando el portapapeles. Probá de nuevo.", Cruz);
         };
         Hundir(copiarCarpeta, 0.92);
         // Arrastrar un borde lo hace Windows entre WM_ENTERSIZEMOVE y WM_EXITSIZEMOVE: así se distingue del tamaño que
@@ -1047,6 +1025,30 @@ public partial class Ventana
             desde: v.VerticalOffset, rigidez: 260, rebote: 0.1);
     }
 
+    // true si quedó copiado; false si otro programa tiene tomado el portapapeles.
+    static async Task<bool> AlPortapapeles(string texto)
+    {
+        for (var intento = 0; intento < 3; intento++)
+        {
+            try
+            {
+                Clipboard.SetText(texto);
+                return true;
+            }
+            catch (ExternalException) { }
+            // ponytail-keep: mirar si quedó igual. Con el portapapeles compartido de la VM (y el del Escritorio remoto),
+            // otro programa abre el portapapeles apenas cambia y SetText tira la excepción aunque ya copió: el botón
+            // decía «no pude copiar» con la dirección ya en el portapapeles.
+            try
+            {
+                if (Clipboard.GetText() == texto) return true;
+            }
+            catch (ExternalException) { }
+            await Task.Delay(80);
+        }
+        return false;
+    }
+
     // El portapapeles no se ve: el botón mismo acusa recibo. El ícono se vuelve un tilde (o una cruz), con un rebote, y al
     // rato vuelve a ser el portapapeles.
     int copias;
@@ -1181,6 +1183,7 @@ public partial class Ventana
         var r = f.Revision!;
         var mes = Clientes.NombreMes(r.Mes);
         var seccion = paraGuardar = new StackPanel();
+        var art = new StackPanel { ClipToBounds = true }; // lo llena ArtDelCliente
         ranuras.Clear();
         iconosPlan.Clear();
         lineasOtroMes.Clear();
@@ -1194,6 +1197,7 @@ public partial class Ventana
             // Lo de otro mes va arriba de todo: es un aviso, y explica por qué a alguno le falta el suyo.
             if (r.OtrosMeses.Count > 0) lista.Add(RecuadroMalUbicados(f, r));
             if (Clientes.NoMandoNada(r)) lista.Add(UltimoRecurso(f));
+            lista.Add(art);
             if (r.Nomina is not null) lista.Add(Seccion("Empleados"));
             if (r.CarpetaMes is null) lista.Add(Nota($"No encontré la carpeta de {mes.ToLowerInvariant()} adentro de la de sueldos."));
             else if (r.Nomina is null) lista.Add(Nota("No encontré la nómina de AFIP del mes: un PDF con «NOMINA» en el nombre."));
@@ -1223,6 +1227,63 @@ public partial class Ventana
         guardarCliente.Visibility = Visibility.Collapsed;
         AbrirPanel(Muestra.Cliente);
         _ = PlanDelCliente(f, seccion);
+        _ = ArtDelCliente(f, art);
+    }
+
+    // La ART del mes, arriba de los empleados: la constancia contra la del mes anterior y contra el F931 (ver Documentos.DelMes).
+    // Se lee aparte, de la carpeta del mes y de las dos anteriores; cuando está, entra creciendo y lo de abajo corre a hacerle
+    // lugar. Sin nada de la ART en el mes, no aparece.
+    async Task ArtDelCliente(FilaCliente f, StackPanel caja)
+    {
+        var r = f.Revision!;
+        if (r.CarpetaMes is not { } carpetaMes) return;
+        (List<AvisoArt> Avisos, string? ParaElCliente) art;
+        try { art = await Task.Run(() => Documentos.DelCliente(f.Ruta, carpetaMes, r.Mes, r.Anio, r.Nomina?.Cuit)); }
+        catch { return; } // la unidad del estudio que se cortó: el panel queda sin lo de la ART
+        if (art.Avisos.Count == 0 || elegida != f || f.Revision != r || muestra != Muestra.Cliente || panelDeDescargas) return;
+        // Entra cerrada y transparente: el alto de lo de adentro se sabe después de una pasada de diseño, y sin esto se veía
+        // un cuadro entero antes de empezar a crecer.
+        var contenido = new StackPanel { Children = { Seccion("ART"), AvisosArt(art.Avisos, art.ParaElCliente, sangria: 0) } };
+        caja.Height = 0;
+        caja.Opacity = 0;
+        caja.Children.Add(contenido);
+        await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+        Opacidad(caja, 1, desde: 0);
+        Resorte.Animar((caja, "alto"), contenido.DesiredSize.Height, v => caja.Height = Math.Max(0, v), desde: 0, rigidez: 260, alLlegar: () => caja.Height = double.NaN);
+    }
+
+    // Lo de la ART de un mes, un renglón por aviso en su color (rojo lo grave, ámbar lo que hay que mirar) y, si subió, el
+    // botón que copia el mensaje para el cliente: por qué el VEP vino más alto. «sangria»: para alinearlo con un nombre.
+    FrameworkElement AvisosArt(IReadOnlyList<AvisoArt> avisos, string? paraElCliente, double sangria)
+    {
+        var caja = new StackPanel { Margin = new(sangria, 0, 0, 4) };
+        foreach (var a in avisos)
+        {
+            var t = new TextBlock { Text = a.Texto, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new(0, 1, 0, 1) };
+            t.SetResourceReference(TextBlock.ForegroundProperty, a.Gravedad switch
+            {
+                Gravedad.Grave => "SystemFillColorCriticalBrush",
+                Gravedad.Atencion => "SystemFillColorCautionBrush",
+                _ => "TextFillColorSecondaryBrush",
+            });
+            caja.Children.Add(t);
+        }
+        if (paraElCliente is null) return caja;
+        const string Copiar = "Copiar el mensaje para el cliente";
+        var boton = new Button { Content = Copiar, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 6, 0, 2), ToolTip = paraElCliente };
+        Hundir(boton, 0.96);
+        var escala = (ScaleTransform)boton.RenderTransform;
+        var veces = 0;
+        boton.Click += async (_, _) =>
+        {
+            var esta = ++veces;
+            // El portapapeles no se ve: el botón dice qué pasó, con un latido, y al rato vuelve a ofrecer copiar.
+            boton.Content = await AlPortapapeles(paraElCliente) ? "Copiado: pegalo en el mensaje al cliente" : "No pude copiar: otro programa usa el portapapeles";
+            Resorte.Animar((escala, "hundir"), 1, v => escala.ScaleX = escala.ScaleY = v, velocidad: 2, rigidez: 500, rebote: 0.5);
+            Luego(2600, () => { if (esta == veces) boton.Content = Copiar; });
+        };
+        caja.Children.Add(boton);
+        return caja;
     }
 
     // Los recibos de otro mes que llegaron entre los firmados, en un recuadro naranja arriba de todo: de qué mes son, y cada
@@ -1550,6 +1611,10 @@ public partial class Ventana
         foreach (var g in items.Where(e => e.Accion == Accion.AltaOBaja).GroupBy(e => Path.GetDirectoryName(e.Ruta)!, StringComparer.OrdinalIgnoreCase))
             Grupo(Carpeta, $"{Path.GetFileName(Path.GetDirectoryName(g.Key))} › {Path.GetFileName(g.Key)}", "Se guardarán acá, derechas y con más contraste:", g,
                 e => Path.GetFileNameWithoutExtension(e.Ruta) + (e.Hojas.Count > 1 ? $" ({e.Hojas.Count} hojas)" : "") + (PorNombre(e) ? " · encontrada por el nombre, revisar" : ""));
+        // Los papeles de ARCA y de la ART, tal cual vinieron, con su nombre entero.
+        foreach (var g in items.Where(e => e.Accion == Accion.Documento).GroupBy(e => Path.GetDirectoryName(e.Ruta)!, StringComparer.OrdinalIgnoreCase))
+            Grupo(Carpeta, $"{Path.GetFileName(Path.GetDirectoryName(g.Key))} › {Path.GetFileName(g.Key)}", "Se guardarán acá, tal cual vinieron:", g,
+                e => Path.GetFileNameWithoutExtension(e.Ruta));
         foreach (var g in items.Where(e => e.Accion == Accion.Iniciales).GroupBy(DondeVa))
             Grupo(Carpeta, g.Key, "Se firmarán con las iniciales del estudio:", g, Quien);
         foreach (var e in items.Where(e => e.Accion == Accion.Consolidado))
@@ -1586,8 +1651,9 @@ public partial class Ventana
             return lista;
         },
         Accion.Iniciales => async () => [Imagen(await Task.Run(() => RecorteDeLaFirma(e.Hojas[0])), () => AbrirConIniciales(e.Hojas[0]), maxAlto: 220)],
-        // El mal ubicado, tal cual está: no se le cambia nada, solo de carpeta.
+        // El mal ubicado, tal cual está: no se le cambia nada, solo de carpeta. Un papel de ARCA, igual.
         Accion.Acomodar when r is not null => Hojas(e.Hojas),
+        Accion.Documento => Hojas(e.Hojas),
         Accion.Lista => () =>
         {
             var texto = new TextBlock { Text = Clientes.Lista(r!), FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new(0, 4, 0, 4) };

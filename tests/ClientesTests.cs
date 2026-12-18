@@ -1918,6 +1918,241 @@ public class ClientesTests(ITestOutputHelper salida)
 
     }
 
+    // ---- Los papeles de ARCA y de la ART ----
+
+    // Como la constancia de la SRT: el día que se pidió, el CUIT del empleador y su ART; o, sin ART, «no tiene afiliación».
+    // Sin acentos: la fuente de la prueba no los tiene, y el texto se lee sin ellos igual.
+    static (string, double, double)[] Constancia(string cuit, string pedida, string? art = null, string alicuota = "") =>
+    [
+        ("SUPERINTENDENCIA DE RIESGOS DEL TRABAJO", 40, 800), ("CONSTANCIA DE ALICUOTAS", 40, 780),
+        ("Datos del Solicitante PEREZ JUAN - 20111111112", 40, 770), ($"Fecha y Hora de solicitud: {pedida} 12:51:50", 40, 760),
+        .. art is null
+            ? new (string, double, double)[] { ($"El CUIT consultado: {cuit.Replace("-", "")}, no tiene afiliacion vigente.", 40, 740) }
+            : [($"DATOS DEL EMPLEADOR CUIT: {cuit.Replace("-", "")} Denominacion: PEREZ JUAN", 40, 740),
+               ($"DATOS DE LA AFILICION VIGENTE ART: {art} Alicuota: Variable: {alicuota}% / Suma fija: $0.00", 40, 720)],
+    ];
+
+    // Como el F931: el período en «Mes - Año», la rectificativa, y la remuneración con ART pegada a lo variable de la ART.
+    static (string, double, double)[] F931(string periodo, string remuneracion, string variable, int rect = 0) =>
+    [
+        ("931", 40, 810), ("Declaracion Jurada", 80, 810), ("S.U.S.S.", 40, 800), ($"C.U.I.T. {Empleador}", 40, 790),
+        ($"Mes - Ano Orig. (0) - Rect. (1/9): {rect} {periodo}", 40, 780), ("Empleados en nomina: 4", 40, 770),
+        ($"Remun. con ART {remuneracion}{variable}", 40, 600),
+    ];
+
+    static Documento Leido((string Texto, double, double)[] hoja) => Documentos.Reconocer(string.Join(" ", hoja.Select(t => t.Texto)))!;
+
+    [Fact]
+    public void Lee_la_ART_de_la_constancia_y_del_F931()
+    {
+        var c = Leido(Constancia(Empleador, "09/12/2026", "FED. PATRONAL", "2.881"));
+        Assert.Equal((Documentos.Alicuota, Empleador, 11, 2026), (c.Tipo, c.Cuit, c.Mes, c.Anio)); // se pide en diciembre para noviembre
+        Assert.Equal(new Art("FED. PATRONAL", 2.881m, Pedida: new DateTime(2026, 12, 9)), c.Art);
+        // Con coma, como viene algunos días.
+        Assert.Equal(3.645m, Leido(Constancia(Empleador, "09/12/2026", "ASOCIART", "3,645")).Art!.Alicuota);
+        // Sin ART: el CUIT es el consultado.
+        var sin = Leido(Constancia("30-70000000-8", "11/12/2026"));
+        Assert.Equal(("30-70000000-8", true, (decimal?)null), (sin.Cuit, sin.Art!.Sin, sin.Art.Alicuota));
+        // El F931: la alícuota que usó sale de los dos importes pegados.
+        var f = Leido(F931("11/2026", "7.780.356,92", "224.152,08"));
+        Assert.Equal((Documentos.F931, Empleador, 11, 2026, 0), (f.Tipo, f.Cuit, f.Mes, f.Anio, f.Secuencia));
+        Assert.Equal(((decimal?)2.881m, (decimal?)7780356.92m), (f.Art!.Alicuota, f.Art.ConArt));
+        Assert.Equal(1, Leido(F931("11/2026", "7.780.356,92", "224.152,08", rect: 1)).Secuencia);
+        // La misma constancia pedida otro día es el mismo papel; con otra alícuota, no.
+        Assert.True(Documentos.Igual(c, Leido(Constancia(Empleador, "20/12/2026", "FED. PATRONAL", "2.881"))));
+        Assert.False(Documentos.Igual(c, Leido(Constancia(Empleador, "20/12/2026", "FED. PATRONAL", "4.292"))));
+    }
+
+    static Documento Constancia(int mes, string? art, decimal? alicuota) => new(Documentos.Alicuota, Empleador, mes, 2026) { Art = new(art, alicuota, Sin: art is null) };
+
+    [Fact]
+    public void Compara_la_constancia_con_la_del_mes_anterior()
+    {
+        // Subió: cuánto más por mes sobre la remuneración del F931, y el mensaje para el cliente.
+        var (avisos, texto) = Documentos.Comparar(Constancia(11, "FED. PATRONAL", 4.573m), Constancia(10, "FED. PATRONAL", 3.069m), 2_000_000m);
+        var subio = Assert.Single(avisos);
+        Assert.Equal(("Subió la alícuota de la ART: de 3,069 % en octubre a 4,573 % en noviembre: unos $ 30.080 más por mes con los sueldos de ahora.", "subió la ART", Gravedad.Atencion),
+            (subio.Texto, subio.Corto, subio.Gravedad));
+        Assert.Equal("Te aviso que la ART (FED. PATRONAL) subió la alícuota: pasó de 3,069 % a 4,573 % de los sueldos. Por eso el VEP de las cargas sociales de noviembre " +
+            "viene más alto que el de octubre: unos $ 30.080 más por mes con los sueldos de ahora. No es un cambio en la liquidación: la alícuota la fija la ART.", texto);
+        // La misma: solo para saberlo, sin mensaje.
+        (avisos, texto) = Documentos.Comparar(Constancia(11, "FED. PATRONAL", 2.881m), Constancia(10, "FED. PATRONAL", 2.881m), 2_000_000m);
+        Assert.Equal(("ART: FED. PATRONAL, 2,881 %, la misma de octubre.", Gravedad.Ninguna, (string?)null), (Assert.Single(avisos).Texto, avisos[0].Gravedad, texto));
+        // Cambió de ART y bajó: se avisa el cambio; la baja, sin color ni mensaje.
+        (avisos, texto) = Documentos.Comparar(Constancia(10, "LA HOLANDO", 3.6m), Constancia(9, "FED. PATRONAL", 4.225m), null);
+        Assert.Equal([("cambió de ART", Gravedad.Atencion), ("bajó la ART", Gravedad.Ninguna)], avisos.Select(a => (a.Corto, a.Gravedad)));
+        Assert.Null(texto);
+        // Sin ART: grave, diga lo que diga el mes anterior.
+        (avisos, _) = Documentos.Comparar(Constancia(11, null, null), Constancia(10, "FED. PATRONAL", 2.881m), 2_000_000m);
+        Assert.Equal(("sin ART vigente", Gravedad.Grave), (Assert.Single(avisos).Corto, avisos[0].Gravedad));
+        Assert.Contains("En octubre tenía FED. PATRONAL.", avisos[0].Texto);
+        // La primera que se ve: lo que dice, nada más.
+        Assert.Equal("ART: FED. PATRONAL, 2,881 %.", Assert.Single(Documentos.Comparar(Constancia(11, "FED. PATRONAL", 2.881m), null, null).Avisos).Texto);
+    }
+
+    [Fact]
+    public void Cruza_la_constancia_del_mes_con_el_F931()
+    {
+        var octubre = new[] { Constancia(10, "FED. PATRONAL", 3.069m) };
+        Documento F931(decimal usada, int rect = 0) => new(Documentos.F931, Empleador, 11, 2026) { Art = new(null, usada, ConArt: 2_000_000m), Secuencia = rect };
+        var nueva = Constancia(11, "FED. PATRONAL", 4.573m);
+        // El F931 usó la de antes: se declaró de menos, en rojo.
+        var (avisos, _) = Documentos.DelMes(11, 2026, Empleador, [nueva, F931(3.069m)], octubre);
+        Assert.Equal([Gravedad.Atencion, Gravedad.Grave], avisos.Select(a => a.Gravedad));
+        Assert.Equal("El F931 de noviembre usó 3,069 % y la constancia dice 4,573 %: se declaró de menos, unos $ 30.080 por mes, y la ART puede reclamar la diferencia.", avisos[1].Texto);
+        // Con la rectificativa que la corrige, vale la rectificativa.
+        (avisos, _) = Documentos.DelMes(11, 2026, Empleador, [nueva, F931(3.069m), F931(4.573m, rect: 1)], octubre);
+        Assert.Equal("El F931 de noviembre usó esa alícuota.", avisos[^1].Texto);
+        // La constancia de otro CUIT: hay que pedirla de nuevo, y no se compara nada.
+        (avisos, _) = Documentos.DelMes(11, 2026, Empleador, [nueva with { Cuit = "30-70000000-8" }, F931(4.573m)], octubre);
+        Assert.Equal("constancia de otro CUIT", Assert.Single(avisos).Corto);
+        // Sin constancia, con el F931 hecho y constancias los meses anteriores: falta.
+        Assert.Equal("falta la constancia de la ART", Assert.Single(Documentos.DelMes(11, 2026, Empleador, [F931(4.573m)], octubre).Avisos).Corto);
+        // Un cliente al que no se le guardan: nada.
+        Assert.Empty(Documentos.DelMes(11, 2026, Empleador, [F931(4.573m)], []).Avisos);
+    }
+
+    [Fact]
+    public async Task Descargas_guarda_la_constancia_y_el_F931_como_los_del_mes_anterior()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Directory.CreateDirectory(Path.Combine(raiz, "CLIENTES 2026")).FullName;
+            var perez = Cliente(clientes, "PEREZ JUAN", conFirmados: false);
+            // En octubre, el estudio los guardó en «SUSS Y SIND» con su nombre; noviembre todavía no tiene esa carpeta.
+            var liquidaciones = Path.Combine(perez, "4. SUELDOS Y CARGAS SOCIALES", "1  LIQUIDACIONES DE SUELDOS 2026");
+            var suss = Path.Combine(liquidaciones, "PEREZ JUAN SUELDOS OCTUBRE 2026", "SUSS Y SIND");
+            Pdf(Path.Combine(suss, "PEREZ JUAN ART 10 2026.pdf"), Constancia(Empleador, "09/11/2026", "FED. PATRONAL", "3.069"));
+            Pdf(Path.Combine(suss, "PEREZ JUAN SUSS F931 10 2026.pdf"), F931("10/2026", "2.000.000,00", "61.380,00"));
+            var noviembre = Directory.CreateDirectory(Path.Combine(liquidaciones, "PEREZ JUAN SUELDOS NOVIEMBRE 2026")).FullName;
+            // Bajados: la constancia nueva, que subió, y el F931 de noviembre con su rectificativa, que se llaman igual.
+            var descargas = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            Pdf(Path.Combine(descargas, "ConstanciaAlicuota_30712345671.pdf"), Constancia(Empleador, "09/12/2026", "FED. PATRONAL", "4.573"));
+            Pdf(Path.Combine(descargas, "F931 original.pdf"), F931("11/2026", "2.000.000,00", "61.380,00"));
+            Pdf(Path.Combine(descargas, "F931 rectificativa.pdf"), F931("11/2026", "2.000.000,00", "91.460,00", rect: 1));
+            LeerImagen nada = (_, _, _) => Task.FromResult(new Lectura("", Ocr: true));
+            Task<Bandeja> Revisar() => Descargas.Revisar(descargas, _ => clientes, new DateTime(2026, 12, 15), null, nada, new Memoria(Path.Combine(raiz, "m.json")), _ => { }, CancellationToken.None);
+            var b = await Revisar();
+            Assert.Empty(b.SinUbicar);
+            Assert.Equal(["PEREZ JUAN ART 11 2026.pdf", "PEREZ JUAN SUSS F931 11 2026 (2).pdf", "PEREZ JUAN SUSS F931 11 2026.pdf"],
+                b.Papeles.Select(p => Path.GetFileName(p.Destino)).Order(StringComparer.Ordinal));
+            Assert.All(b.Papeles, p => Assert.Equal(Path.Combine(noviembre, "SUSS Y SIND"), Path.GetDirectoryName(p.Destino)));
+            // La constancia avisa la suba, sobre la remuneración de la rectificativa.
+            var art = b.Papeles.Single(p => p.Doc.Tipo == Documentos.Alicuota);
+            Assert.Equal("Subió la alícuota de la ART: de 3,069 % en octubre a 4,573 % en noviembre: unos $ 30.080 más por mes con los sueldos de ahora.", Assert.Single(art.Avisos).Texto);
+            Assert.NotNull(art.ParaElCliente);
+            // Se crea «SUSS Y SIND», se copian los tres tal cual y los originales pasan a «Acomodados».
+            var plan = Descargas.Planear(b);
+            Assert.Equal([Accion.Carpeta, Accion.Documento, Accion.Documento, Accion.Documento, Accion.Acomodar, Accion.Acomodar, Accion.Acomodar], plan.Select(e => e.Accion));
+            foreach (var e in plan) await Descargas.Escribir(e, b, (_) => throw new InvalidOperationException("un papel no se corrige"));
+            Assert.Equal(File.ReadAllBytes(Path.Combine(descargas, Descargas.Acomodados, "ConstanciaAlicuota_30712345671.pdf")),
+                File.ReadAllBytes(Path.Combine(noviembre, "SUSS Y SIND", "PEREZ JUAN ART 11 2026.pdf")));
+            Assert.Empty(Descargas.Planear(await Revisar()));
+            // En el panel del cliente: la suba, y el F931 que vale (la rectificativa) usó la alícuota nueva.
+            var (avisos, _) = Documentos.DelCliente(perez, noviembre, 11, 2026, Empleador);
+            Assert.Equal(["subió la ART", ""], avisos.Select(a => a.Corto));
+            Assert.Equal("El F931 de noviembre usó esa alícuota.", avisos[1].Texto);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Cada papel por su texto. El acuse, en el orden de PDFKit y en el de PdfPig, que lee el mismo PDF con «Formulario:» corrido.
+    [Theory]
+    [InlineData("Acuse de recibo de DJ Organismo Recaudador: ARCA Formulario: 931 v4700 - EMPLEADOR DJ MENSUAL-SUSS CUIT: 30-71234567-1 Período: 2026-11", "acuse del F931", 11)]
+    [InlineData("Acuse de recibo de DJ Organismo Recaudador: ARCA 931 v4700 - EMPLEADOR DJ Formulario: MENSUAL-SUSS CUIT: 30-71234567-1 Período: 2026-11", "acuse del F931", 11)]
+    [InlineData("VEP Volante Electrónico de Pago Tipo de Pago: Empleadores SICOSS - Saldo DJ CUIT: 30-71234567-1 Período: 2026-10", "VEP de cargas sociales", 10)]
+    [InlineData("VEP Comprobante de Pago Tipo de Pago: Empleadores SICOSS - Saldo DJ CUIT: 30-71234567-1 Período: 2026-10", "VEP pagado de cargas sociales", 10)]
+    [InlineData("CONSULTA DE NÓMINA PERIODO DE LA DDJJ SECUENCIA 30-71234567-1 11/2026 000", "nómina", 11)]
+    [InlineData("C.U.I.T.: 30712345671 Período: 2026 /10 Contribucion a Ingresar a la Obra Social OSECAC", "DDJJ de OSECAC", 10)]
+    [InlineData("COMPROBANTE VALIDO PARA PAGAR POR PAGO FACIL O RAPIPAGO CUIT: 30-71234567-1 Período: 2026 /10", "boleta de la obra social", 10)]
+    public void Reconoce_cada_papel_por_su_texto(string texto, string tipo, int mes)
+    {
+        var d = Documentos.Reconocer(texto)!;
+        Assert.Equal((tipo, Empleador, mes, 2026), (d.Tipo, d.Cuit, d.Mes, d.Anio));
+    }
+
+    // El nombre del papel del mes anterior, llevado al período nuevo, como sea que el estudio escriba el período. El CUIT no se toca.
+    [Theory]
+    [InlineData("PEREZ SUSS VEP 10 2026.pdf", 10, 2026, 11, 2026, "PEREZ SUSS VEP 11 2026.pdf")]
+    [InlineData("PEREZ SUSS ACUSE 10-2026.pdf", 10, 2026, 11, 2026, "PEREZ SUSS ACUSE 11-2026.pdf")]
+    [InlineData("PEREZ OSECAC DDJJ 2026-09.pdf", 9, 2026, 10, 2026, "PEREZ OSECAC DDJJ 2026-10.pdf")]
+    [InlineData("PEREZ F931 12-26.pdf", 12, 2026, 1, 2027, "PEREZ F931 01-27.pdf")]
+    [InlineData("PEREZ SUSS DICIEMBRE 2026.pdf", 12, 2026, 1, 2027, "PEREZ SUSS ENERO 2027.pdf")]
+    [InlineData("ConstanciaAlicuota_30712345671.pdf", 10, 2026, 11, 2026, "ConstanciaAlicuota_30712345671.pdf")]
+    public void Lleva_el_nombre_de_un_papel_al_periodo_nuevo(string nombre, int mes, int anio, int nuevoMes, int nuevoAnio, string esperado)
+        => Assert.Equal(esperado, Documentos.Renombrar(nombre, mes, anio, nuevoMes, nuevoAnio));
+
+    // Octubre quedó en «SUSS Y SIND» y el estudio ya armó noviembre como «SIND Y SUSS»: va a esa, no a una nueva al lado.
+    [Fact]
+    public void Un_papel_va_a_la_carpeta_del_mes_que_ya_esta_aunque_cambie_el_orden_de_las_palabras()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var octubre = Path.Combine(raiz, "PEREZ JUAN SUELDOS OCTUBRE 2026");
+            var noviembre = Directory.CreateDirectory(Path.Combine(raiz, "PEREZ JUAN SUELDOS NOVIEMBRE 2026", "SIND Y SUSS")).Parent!.FullName;
+            var antes = new[] { (new Documento(Documentos.F931, Empleador, 10, 2026), Path.Combine(octubre, "SUSS Y SIND", "PEREZ JUAN SUSS F931 10 2026.pdf"), octubre) };
+            var f931 = new Documento(Documentos.F931, Empleador, 11, 2026);
+            Assert.Equal(Path.Combine(noviembre, "SIND Y SUSS", "PEREZ JUAN SUSS F931 11 2026.pdf"), Documentos.Destino(f931, noviembre, antes));
+            // Sin ninguna parecida, la de octubre, que se va a crear.
+            Directory.Delete(Path.Combine(noviembre, "SIND Y SUSS"));
+            Assert.Equal(Path.Combine(noviembre, "SUSS Y SIND", "PEREZ JUAN SUSS F931 11 2026.pdf"), Documentos.Destino(f931, noviembre, antes));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact]
+    public async Task La_constancia_pedida_con_el_CUIL_de_un_empleado_queda_en_la_carpeta()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Directory.CreateDirectory(Path.Combine(raiz, "CLIENTES 2026")).FullName;
+            Cliente(clientes, "PEREZ JUAN", conFirmados: false);
+            var descargas = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            // Pedida con el CUIL de Rojas, que como persona no tiene ART; y otra de un CUIT que no es de nadie.
+            Pdf(Path.Combine(descargas, "ConstanciaAlicuota_rojas.pdf"), Constancia(Rojas.Cuil, "11/11/2026"));
+            Pdf(Path.Combine(descargas, "ConstanciaAlicuota_otro.pdf"), Constancia("30-70000000-8", "11/11/2026", "FED. PATRONAL", "2.881"));
+            LeerImagen nada = (_, _, _) => Task.FromResult(new Lectura("", Ocr: true));
+            var b = await Descargas.Revisar(descargas, _ => clientes, new DateTime(2026, 11, 15), null, nada, new Memoria(Path.Combine(raiz, "m.json")), _ => { }, CancellationToken.None);
+            Assert.Empty(b.Papeles);
+            Assert.Equal(["es una constancia de la ART del CUIT 30-70000000-8, que no es el de ningún cliente: si es de uno, se pidió con otro CUIT y hay que pedirla de nuevo",
+                    "es una constancia de la ART pedida con el CUIL de ROJAS PABLO, empleado de PEREZ JUAN: hay que pedirla de nuevo con el CUIT de PEREZ JUAN"],
+                b.SinUbicar.Select(u => u.PorQue).Order(StringComparer.Ordinal));
+            Assert.Empty(Descargas.Planear(b));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Los papeles reales de ARCA y de la SRT de las muestras («muestras-recibos\papeles»), leídos con PdfPig como los lee la app,
+    // contra lo que dice papeles.json, armado con otro lector (PDFKit, en la Mac). El orden de las palabras cambia de un lector a
+    // otro, y los textos de las pruebas de arriba son inventados. Sin la carpeta, como en GitHub, pasa vacía.
+    [Fact]
+    public void Reconoce_los_papeles_reales_de_las_muestras()
+    {
+        var carpeta = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../../muestras-recibos/papeles"));
+        if (!File.Exists(Path.Combine(carpeta, "papeles.json"))) return;
+        var esperados = JsonSerializer.Deserialize<List<PapelReal>>(File.ReadAllText(Path.Combine(carpeta, "papeles.json")),
+            new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        Assert.NotEmpty(esperados);
+        var mal = new List<string>();
+        foreach (var e in esperados)
+        {
+            using var pdf = UglyToad.PdfPig.PdfDocument.Open(Path.Combine(carpeta, e.Archivo));
+            var texto = string.Join(" ", pdf.GetPage(1).GetWords().Select(w => w.Text));
+            var d = Documentos.Reconocer(texto);
+            var leido = (d?.Tipo, d?.Cuit, d?.Mes ?? 0, d?.Anio ?? 0, d?.Art?.Alicuota, d?.Art?.Sin ?? false);
+            salida.WriteLine($"{e.Archivo}: {leido}");
+            if (leido == (e.Tipo, e.Cuit, e.Mes, e.Anio, e.Alicuota, e.Sin)) continue;
+            mal.Add($"{e.Archivo}: leí {leido}");
+            salida.WriteLine($"  con PdfPig dice: «{texto[..Math.Min(600, texto.Length)]}»");
+        }
+        Assert.Empty(mal);
+    }
+
+    record PapelReal(string Archivo, string? Tipo, string? Cuit, int Mes, int Anio, decimal? Alicuota = null, bool Sin = false);
+
     // Las muestras de problemas reales: si al lado del proyecto está la carpeta «muestras-recibos» (copias de los recibos que
     // trajeron un problema; no van al git porque son personas reales), cada caso de su casos.json se revisa como lo haría la
     // app y se compara con lo que tiene que dar. Sin la carpeta, como en GitHub, pasa vacía. Lo leído con OCR queda en su

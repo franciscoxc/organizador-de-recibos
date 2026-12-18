@@ -6,8 +6,9 @@ Organizador de Recibos es una app para Windows que toma los PDF con los recibos
 de sueldo de todos los empleados juntos y los separa: un PDF por empleado y por
 mes. Con la nómina de AFIP, revisa además que no falte el recibo de nadie, y en
 la pestaña Clientes revisa de una vez los recibos firmados de todos los clientes
-del estudio. En la pestaña Descargas acomoda en su lugar los recibos firmados que
-se bajan, de cualquier cliente y como vengan.
+del estudio. En la pestaña Descargas acomoda en su lugar los recibos firmados y
+los papeles de ARCA que se bajan, de cualquier cliente y como vengan, y avisa
+cuando sube la ART.
 
 ## Qué deja
 
@@ -151,6 +152,12 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   ilegible). Se abre también mientras se lo está leyendo, y dice por dónde va.
   Al lado de «Abrir la carpeta», un portapapeles copia la dirección de esa
   carpeta, para pegarla en otro programa (Infocontrol, al subir los recibos).
+- En el panel, un renglón de la ART del mes: la aseguradora y la alícuota de la
+  constancia, comparada con la del mes anterior, y si el F931 usó esa alícuota.
+  Si declaró otra, dice cuánto de más o de menos por mes. También avisa si la
+  constancia dice que no tiene ART vigente, y si falta la del mes cuando los
+  meses anteriores la tenían. Con una suba, «Copiar el mensaje para el cliente»
+  deja listo un texto que le explica por qué el VEP viene más alto.
 - «Guardar» se puede usar apenas termina la lectura rápida: la lectura a fondo
   de las hojas difíciles puede tardar, y lo que encuentre se guarda después.
 - Los que se fueron en el mes también están en la nómina, y su recibo es la
@@ -251,9 +258,26 @@ círculo la vuelve a mirar.
 - Las altas, bajas y modificaciones firmadas van aparte, como en Clientes: a la
   carpeta de las altas y bajas del mes de su fecha, con el nombre que les pone el
   estudio. El panel cuenta cada cosa por lo que es («2 recibos y 1 baja»).
+- Los papeles de ARCA y de la ART que se bajan cada mes también van a su lugar:
+  el F931 y su acuse, la nómina, el VEP, la DDJJ y la boleta de la obra social, y
+  la constancia de alícuotas de la ART. La app los reconoce por su texto,
+  encuentra al cliente por el CUIT en las nóminas y los guarda tal cual vinieron
+  donde ese cliente guardó el mismo papel en los meses anteriores, con el mismo
+  nombre llevado al período nuevo («PEREZ SUSS F931 10 2026.pdf» de octubre pasa
+  a «PEREZ SUSS F931 11 2026.pdf»). Si nunca guardó uno así, queda en «REVISAR»:
+  no se sabe dónde lo guarda el estudio. Si el nombre ya es de otro papel (una
+  rectificativa), el nuevo va con «(2)»: nada se pisa. Las boletas del sindicato
+  (SEC, FAECYS, INACAP) y los papeles guardados como imagen, sin texto, todavía
+  no: quedan en «REVISAR».
+- La constancia de la ART se compara con la del mes anterior. Si subió la
+  alícuota, el aviso dice cuánto más cuesta por mes con los sueldos del F931
+  («unos $ 30.080 más por mes»), y «Copiar el mensaje para el cliente» deja listo
+  un texto que le explica por qué el VEP viene más alto. También avisa si dice
+  que no tiene ART vigente, si cambió de ART o si se pidió con otro CUIT: con el
+  CUIL de un empleado, por ejemplo, la constancia dice que no tiene ART.
 - Lo que no se sabe de quién es (no se lee el CUIL, no dice el mes, es una
-  constancia de ARCA sin firmar o una firmada sin fecha legible, una nómina o un
-  listado con varios empleados) aparece en
+  constancia de ARCA sin firmar o una firmada sin fecha legible, un listado con
+  varios empleados) aparece en
   «REVISAR», con su vista previa y el motivo, y queda en la carpeta como está. De un archivo de varias hojas sin ningún recibo
   (un extracto, una factura) dice solo eso: «ningún recibo identificado en 170
   hojas».

@@ -82,8 +82,9 @@ public record ASuMes(Empleado Empleado, int Mes, int Anio, string Archivo, strin
 
 // Acomodar: un original pasa aparte, sin borrarse, una vez guardados sus recibos donde van: el de la carpeta de descargas,
 // a «Acomodados» (ver Descargas); el mal ubicado de los firmados, a «MAL UBICADOS» en la carpeta del mes (ver Planear).
-// AltaOBaja: una constancia firmada, a la carpeta de las altas y bajas de su mes.
-public enum Accion { Carpeta, Corregido, Iniciales, Consolidado, Lista, ASuMes, Acomodar, AltaOBaja }
+// AltaOBaja: una constancia firmada, a la carpeta de las altas y bajas de su mes. Documento: un papel de ARCA de la carpeta de
+// descargas, tal cual, adonde el cliente guarda los de su tipo (ver Documentos).
+public enum Accion { Carpeta, Corregido, Iniciales, Consolidado, Lista, ASuMes, Acomodar, AltaOBaja, Documento }
 
 // Lo que se puede hacer con un archivo mal ubicado de los firmados (ver Clientes.QueHacer).
 public enum ConMalUbicado { Nada, Llevar, Quitar }
@@ -496,7 +497,7 @@ public static class Clientes
                     avisos.Add($"{f.Name} es la nómina de {n.Mes:00}/{n.Anio}");
                     continue;
                 }
-                var junta = nomina ??= new Nomina(f.FullName, mes, n.Anio, []);
+                var junta = nomina ??= new Nomina(f.FullName, mes, n.Anio, [], n.Cuit);
                 junta.Empleados.AddRange(n.Empleados.Where(e => junta.Empleados.All(x => x.Cuil != e.Cuil)));
             }
             catch (Exception e) when (e is not OperationCanceledException)

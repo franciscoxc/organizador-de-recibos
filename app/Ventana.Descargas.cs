@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -188,7 +189,7 @@ public partial class Ventana
     void MostrarBandeja(Bandeja b, bool leyendo = false)
     {
         bandeja = b;
-        var claves = b.Acomodos.Select(a => a.Cliente).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var claves = b.Acomodos.Select(a => a.Cliente).Concat(b.Papeles.Select(p => p.Cliente)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (b.SinUbicar.Count > 0) claves.Add(Revisar);
         foreach (var f in porDescarga.Values.Where(f => !claves.Contains(f.Ruta, StringComparer.OrdinalIgnoreCase)).ToList()) SacarDescarga(f);
         var orden = claves.OrderBy(c => c == Revisar).ThenBy(c => Path.GetFileName(c), StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -210,7 +211,7 @@ public partial class Ventana
         descargasFilas.Height = y;
         if (orden.Count > 0) Sin(null);
         else if (leyendo) Sin(null); // todavía no se ubicó nada: arriba dice qué está leyendo
-        else Sin("No hay recibos para acomodar en la carpeta.", conBoton: false);
+        else Sin("No hay recibos ni papeles para acomodar en la carpeta.", conBoton: false);
         guardarDescargas.IsEnabled = b.Acomodos.Any(a => !a.Recibo.EnSuCarpeta) || b.Completos.Count > 0;
         CartelDescargas(b, leyendo);
         // El panel abierto se rearma solo si cambió lo suyo, y se cierra si su renglón ya no está.
@@ -248,31 +249,35 @@ public partial class Ventana
         if (panelDeDescargas && muestra != Muestra.Nada && !guardando) CerrarPanel();
     }
 
-    /// <summary>Lo que se guarda, contado por lo que es: «2 recibos», «1 recibo y 1 baja», «3 recibos, 1 alta y 2 bajas».</summary>
-    static string QueSon(IReadOnlyCollection<Acomodo> cuales)
+    /// <summary>Lo que se guarda, contado por lo que es: «2 recibos», «1 recibo y 1 baja», «3 recibos, 1 F931 y 1 VEP de cargas
+    /// sociales».</summary>
+    static string QueSon(IReadOnlyCollection<Acomodo> cuales, IEnumerable<Papel>? papeles = null)
     {
         string Cuantos(string? tipo, string uno, string varios) => cuales.Count(a => a.Recibo.Constancia == tipo) is var n and > 0 ? $"{n} {(n == 1 ? uno : varios)}" : "";
+        // «2 nóminas», «2 constancias de la ART»; las siglas no cambian: «2 F931», «2 VEP».
+        static string DeTipo(IGrouping<string, Papel> g) => g.Count() == 1 ? $"1 {g.Key}" : $"{g.Count()} {Regex.Replace(g.Key, "^(nómina|constancia|acuse|boleta)", "$1s")}";
         var partes = new[]
         {
             Cuantos(null, "recibo", "recibos"), Cuantos("ALTA", "alta", "altas"), Cuantos("BAJA", "baja", "bajas"),
             Cuantos("MODIFICACION", "modificación", "modificaciones"),
-        }.Where(p => p.Length > 0).ToList();
+        }.Concat((papeles ?? []).GroupBy(p => p.Doc.Tipo).Select(DeTipo)).Where(p => p.Length > 0).ToList();
         return partes.Count <= 1 ? string.Concat(partes) : $"{string.Join(", ", partes.SkipLast(1))} y {partes[^1]}";
     }
 
     // «octubre», «octubre y septiembre», «octubre, septiembre y agosto»: los más nuevos primero.
-    static string DeQueMeses(IEnumerable<Acomodo> cuales)
+    static string DeQueMeses(IEnumerable<(int Anio, int Mes)> cuales)
     {
-        var meses = cuales.Select(a => (a.Recibo.Anio, a.Recibo.Mes)).Distinct().OrderByDescending(m => m).Select(m => Clientes.NombreMes(m.Mes).ToLowerInvariant()).ToList();
+        var meses = cuales.Distinct().OrderByDescending(m => m).Select(m => Clientes.NombreMes(m.Mes).ToLowerInvariant()).ToList();
         return meses.Count <= 1 ? string.Concat(meses) : $"{string.Join(", ", meses.SkipLast(1))} y {meses[^1]}";
     }
 
-    // Verde: hay recibos para guardar. Gris: ya estaban en su carpeta (solo falta pasar los originales a «Acomodados»).
-    // Amarillo, con la pregunta: lo que no se sabe de quién es.
+    // Verde: hay recibos o papeles para guardar. Gris: ya estaban en su carpeta (solo falta pasar los originales a «Acomodados»).
+    // Amarillo, con la pregunta: lo que no se sabe de quién es. Lo de la ART va al final del detalle, en rojo o en ámbar.
     void PintarDescarga(FilaCliente f, Bandeja b)
     {
         string glifo, texto;
         Brush? color;
+        var gravedad = Gravedad.Ninguna;
         if (f.Ruta == Revisar)
         {
             var archivos = b.SinUbicar.Select(u => u.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Count();
@@ -281,11 +286,21 @@ public partial class Ventana
         else
         {
             var suyos = b.Acomodos.Where(a => a.Cliente.Equals(f.Ruta, StringComparison.OrdinalIgnoreCase)).ToList();
+            var papeles = b.Papeles.Where(p => p.Cliente.Equals(f.Ruta, StringComparison.OrdinalIgnoreCase)).ToList();
             var nuevos = suyos.Where(a => !a.Recibo.EnSuCarpeta).ToList();
-            var ya = suyos.Count - nuevos.Count;
-            texto = nuevos.Count == 0 ? (ya == 1 ? "ya estaba en su carpeta" : "ya estaban en su carpeta")
-                : $"{QueSon(nuevos)} de {DeQueMeses(nuevos)}" + (ya > 0 ? $" · {ya} ya {(ya == 1 ? "estaba" : "estaban")}" : "");
-            (glifo, color) = nuevos.Count > 0 ? (Tilde, Verde) : (Tilde, null);
+            var papelesNuevos = papeles.Where(p => !p.EnSuCarpeta).ToList();
+            var ya = suyos.Count - nuevos.Count + papeles.Count - papelesNuevos.Count;
+            var hay = nuevos.Count + papelesNuevos.Count;
+            texto = hay == 0 ? (ya == 1 ? "ya estaba en su carpeta" : "ya estaban en su carpeta")
+                : $"{QueSon(nuevos, papelesNuevos)} de {DeQueMeses(nuevos.Select(a => (a.Recibo.Anio, a.Recibo.Mes)).Concat(papelesNuevos.Select(p => (p.Doc.Anio, p.Doc.Mes))))}"
+                    + (ya > 0 ? $" · {ya} ya {(ya == 1 ? "estaba" : "estaban")}" : "");
+            var avisos = papeles.SelectMany(p => p.Avisos).Where(a => a.Corto.Length > 0).ToList();
+            if (avisos.Count > 0)
+            {
+                texto += " · " + string.Join(" · ", avisos.Select(a => a.Corto).Distinct());
+                gravedad = avisos.Max(a => a.Gravedad);
+            }
+            (glifo, color) = hay > 0 ? (Tilde, Verde) : (Tilde, null);
         }
         // La marca pasa a su forma con un rebote chico, solo cuando cambia: la lista se repinta cada pocos segundos.
         var cambio = f.Marca.Text != glifo || f.Detalle.Text != texto;
@@ -295,7 +310,8 @@ public partial class Ventana
         f.Marca.Foreground = color == Amarillo ? TintaOscura : Brushes.White;
         f.Detalle.Text = texto;
         f.Detalle.ToolTip = texto;
-        f.Detalle.SetResourceReference(TextBlock.ForegroundProperty, color == Amarillo ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush");
+        f.Detalle.SetResourceReference(TextBlock.ForegroundProperty, gravedad == Gravedad.Grave ? "SystemFillColorCriticalBrush"
+            : color == Amarillo || gravedad == Gravedad.Atencion ? "SystemFillColorCautionBrush" : "TextFillColorSecondaryBrush");
         AutomationProperties.SetName(f.Boton, $"{f.Nombre}: {texto}");
         Opacidad(f.Chevron, 1);
         if (cambio) Resorte.Animar((f, "marca"), 1, v => f.MarcaEscala.ScaleX = f.MarcaEscala.ScaleY = v, desde: 0.45, velocidad: 3, rigidez: 420, rebote: 0.4);
@@ -304,10 +320,11 @@ public partial class Ventana
     void CartelDescargas(Bandeja b, bool leyendo)
     {
         var nuevos = b.Acomodos.Where(a => !a.Recibo.EnSuCarpeta).ToList();
-        var clientes = nuevos.Select(a => a.Cliente).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        var papeles = b.Papeles.Where(p => !p.EnSuCarpeta).ToList();
+        var clientes = nuevos.Select(a => a.Cliente).Concat(papeles.Select(p => p.Cliente)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var revisar = b.SinUbicar.Select(u => u.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var (texto, icono, verde, amarillo) =
-            nuevos.Count > 0 ? ($"{QueSon(nuevos)} para guardar en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}", Tilde, true, false)
+            nuevos.Count + papeles.Count > 0 ? ($"{QueSon(nuevos, papeles)} para guardar en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}", Tilde, true, false)
             : b.Completos.Count > 0 ? ("Ya estaban en su carpeta: los originales pasarán a «Acomodados»", Tilde, false, false)
             : revisar > 0 ? (revisar == 1 ? "1 archivo para revisar" : $"{revisar} archivos para revisar", Pregunta, false, true)
             : (leyendo ? "Leyendo la carpeta…" : "Nada para acomodar", Raya, false, false);
@@ -341,10 +358,12 @@ public partial class Ventana
     static string FirmaDe(FilaCliente f, Bandeja b) => f.Ruta == Revisar
         ? string.Join("|", b.SinUbicar.Select(u => $"{u.Hoja.Ruta}:{u.Hoja.Hoja}:{u.PorQue}"))
         : string.Join("|", b.Acomodos.Where(a => a.Cliente.Equals(f.Ruta, StringComparison.OrdinalIgnoreCase))
-            .Select(a => $"{a.Recibo.Ruta}:{a.Recibo.Hojas.Count}:{a.Recibo.EnSuCarpeta}"));
+            .Select(a => $"{a.Recibo.Ruta}:{a.Recibo.Hojas.Count}:{a.Recibo.EnSuCarpeta}")
+            .Concat(b.Papeles.Where(p => p.Cliente.Equals(f.Ruta, StringComparison.OrdinalIgnoreCase)).Select(p => $"{p.Original}:{p.Destino}:{p.EnSuCarpeta}:{p.Avisos.Count}")));
 
     // El panel de un cliente: sus recibos por mes, cada uno ya con el nombre con que se guardará y su vista previa (derecha y
-    // con contraste), y abajo lo demás que se guardará. El de «REVISAR»: los archivos que quedan en la carpeta, y por qué.
+    // con contraste); después sus papeles, tal cual, con lo de la ART debajo de la constancia; y abajo lo demás que se
+    // guardará. El de «REVISAR»: los archivos que quedan en la carpeta, y por qué.
     void MostrarDescarga(FilaCliente f)
     {
         if (bandeja is not { } b) return;
@@ -376,19 +395,23 @@ public partial class Ventana
             return;
         }
         var suyos = b.Acomodos.Where(a => a.Cliente.Equals(f.Ruta, StringComparison.OrdinalIgnoreCase)).ToList();
+        var papeles = b.Papeles.Where(p => p.Cliente.Equals(f.Ruta, StringComparison.OrdinalIgnoreCase)).ToList();
         var nuevos = suyos.Where(a => !a.Recibo.EnSuCarpeta).ToList();
-        var ya = suyos.Count - nuevos.Count;
+        var papelesNuevos = papeles.Where(p => !p.EnSuCarpeta).ToList();
+        var ya = suyos.Count - nuevos.Count + papeles.Count - papelesNuevos.Count;
         var resumen = string.Join(" · ", new[]
         {
-            nuevos.Count == 0 ? "" : $"{QueSon(nuevos)} para guardar",
+            nuevos.Count + papelesNuevos.Count == 0 ? "" : $"{QueSon(nuevos, papelesNuevos)} para guardar",
             ya == 0 ? "" : ya == 1 ? "1 ya estaba en su carpeta" : $"{ya} ya estaban en su carpeta",
         }.Where(t => t.Length > 0));
         var seccion = new StackPanel();
         Llenar(f.Nombre, resumen, null, lista =>
         {
-            foreach (var mes in suyos.GroupBy(a => (a.Recibo.Anio, a.Recibo.Mes)).OrderByDescending(m => m.Key))
+            var meses = suyos.Select(a => (a.Recibo.Anio, a.Recibo.Mes)).Concat(papeles.Select(p => (p.Doc.Anio, p.Doc.Mes))).Distinct().OrderByDescending(m => m);
+            foreach (var (anio, numero) in meses)
             {
-                lista.Add(Seccion($"{Clientes.NombreMes(mes.Key.Mes)} {mes.Key.Anio}"));
+                lista.Add(Seccion($"{Clientes.NombreMes(numero)} {anio}"));
+                var mes = suyos.Where(a => a.Recibo.Anio == anio && a.Recibo.Mes == numero);
                 // Los recibos van a los firmados y las altas y bajas a su carpeta: una nota por carpeta, los recibos primero.
                 foreach (var enCarpeta in mes.GroupBy(a => a.Recibo.Carpeta, StringComparer.OrdinalIgnoreCase).OrderBy(c => c.First().Recibo.Constancia is not null))
                 {
@@ -402,6 +425,22 @@ public partial class Ventana
                         var (linea, marca, t) = LineaPlan(texto, l.Ruta!);
                         lista.Add(ConPrevia(linea, ComoQueda(null, new(Accion.ASuMes, l.Ruta!, l.Empleado, l.Hojas)), tooltip: "Ver cómo va a quedar", aire: 0));
                         if (!l.EnSuCarpeta) lineasDescarga[l.Ruta!] = (marca, t);
+                    }
+                }
+                // Los papeles, por carpeta: van tal cual, con el nombre que el estudio les puso los meses anteriores.
+                foreach (var enCarpeta in papeles.Where(p => p.Doc.Anio == anio && p.Doc.Mes == numero).GroupBy(p => Path.GetDirectoryName(p.Destino)!, StringComparer.OrdinalIgnoreCase))
+                {
+                    var carpeta = Path.GetFileName(enCarpeta.Key);
+                    lista.Add(Nota(enCarpeta.All(p => p.EnSuCarpeta) ? $"Ya estaban en «{carpeta}»: no se guarda nada, y sus originales pasarán a «Acomodados»."
+                        : $"Se guardarán en «{carpeta}» tal cual vinieron, con el nombre de los de los meses anteriores:"));
+                    foreach (var p in enCarpeta)
+                    {
+                        var texto = $"{Path.GetFileNameWithoutExtension(p.Destino)} · {p.Doc.Tipo}" + (p.EnSuCarpeta ? " · ya estaba en su carpeta" : "");
+                        var (linea, marca, t) = LineaPlan(texto, p.Destino);
+                        lista.Add(ConPrevia(linea, Hojas(p.Hojas), tooltip: "Ver el original", aire: 0));
+                        if (!p.EnSuCarpeta) lineasDescarga[p.Destino] = (marca, t);
+                        // Debajo de la constancia, lo que cambió de la ART; a la altura del nombre, después del punto.
+                        if (p.Avisos.Count > 0) lista.Add(AvisosArt(p.Avisos, p.ParaElCliente, sangria: 39));
                     }
                 }
             }
@@ -427,7 +466,7 @@ public partial class Ventana
         if (turno != turnoPlanDescarga || elegida != f || muestra != Muestra.Cliente || !panelDeDescargas) return;
         destino.Children.Clear();
         var marcas = new Dictionary<Escritura, (TextBlock Marca, TextBlock Texto)>();
-        foreach (var e in suyo.Where(e => e.Accion is Accion.ASuMes or Accion.AltaOBaja))
+        foreach (var e in suyo.Where(e => e.Accion is Accion.ASuMes or Accion.AltaOBaja or Accion.Documento))
             if (lineasDescarga.TryGetValue(e.Ruta, out var linea)) marcas[e] = linea;
         var resto = suyo.Where(e => !marcas.ContainsKey(e)).ToList();
         if (resto.Count > 0)
@@ -453,10 +492,12 @@ public partial class Ventana
 
     // ---- Guardar ----
 
-    // El cliente de lo que se guarda: el del recibo, o el de la carpeta de firmados que se crea.
+    // El cliente de lo que se guarda: el del recibo o el del papel, o el de la carpeta que se crea para ellos.
     string ClienteDe(Escritura e) => bandeja?.Acomodos.FirstOrDefault(a => e.Accion == Accion.Carpeta
         ? string.Equals(a.Recibo.Carpeta, e.Ruta, StringComparison.OrdinalIgnoreCase)
-        : string.Equals(a.Recibo.Ruta, e.Ruta, StringComparison.OrdinalIgnoreCase))?.Cliente ?? "";
+        : string.Equals(a.Recibo.Ruta, e.Ruta, StringComparison.OrdinalIgnoreCase))?.Cliente
+        ?? bandeja?.Papeles.FirstOrDefault(p => string.Equals(e.Accion == Accion.Carpeta ? Path.GetDirectoryName(p.Destino) : p.Destino, e.Ruta, StringComparison.OrdinalIgnoreCase))?.Cliente
+        ?? "";
 
     async Task AbrirGuardarDescargas()
     {
@@ -482,13 +523,14 @@ public partial class Ventana
             Luego(2200, () => { if (!guardando) guardarDescargasTexto.Text = TextoGuardarDescargas; });
             return;
         }
-        var van = nuevo.Where(e => e.Accion is Accion.ASuMes or Accion.AltaOBaja).Select(e => e.Ruta).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var van = nuevo.Where(e => e.Accion is Accion.ASuMes or Accion.AltaOBaja or Accion.Documento).Select(e => e.Ruta).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var recibos = b.Acomodos.Where(a => a.Recibo.Ruta is { } ruta && van.Contains(ruta)).ToList();
+        var papeles = b.Papeles.Where(p => van.Contains(p.Destino)).ToList();
         var originales = nuevo.Count(e => e.Accion == Accion.Acomodar);
-        var clientes = recibos.Select(a => a.Cliente).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        var clientes = recibos.Select(a => a.Cliente).Concat(papeles.Select(p => p.Cliente)).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var partes = new[]
         {
-            recibos.Count == 0 ? "" : $"{QueSon(recibos)} en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}",
+            recibos.Count + papeles.Count == 0 ? "" : $"{QueSon(recibos, papeles)} en {(clientes == 1 ? "1 cliente" : $"{clientes} clientes")}",
             originales == 0 ? "" : originales == 1 ? "1 original a «Acomodados»" : $"{originales} originales a «Acomodados»",
         }.Where(t => t.Length > 0);
         var marcas = new Dictionary<Escritura, (TextBlock Marca, TextBlock Texto)>();
@@ -549,11 +591,12 @@ public partial class Ventana
                 p.Texto.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCriticalBrush");
             }
         }
-        // La pestaña Clientes, si ya revisó, no sabe de los recibos nuevos: se revisa de nuevo al volver a ella.
-        if (cuales.Any(p => p.E.Accion == Accion.ASuMes) && clientesVistos) clientesViejos = true;
+        // La pestaña Clientes, si ya revisó, no sabe de los recibos nuevos (ni de la nómina o la constancia de la ART que se
+        // guardó): se revisa de nuevo al volver a ella.
+        if (cuales.Any(p => p.E.Accion is Accion.ASuMes or Accion.Documento) && clientesVistos) clientesViejos = true;
         // El destino no se ve: el panel mismo se vuelve la confirmación.
         panelTitulo.Text = fallas == 0 ? hechos == 1 ? "Guardé 1 cosa" : $"Guardé {hechos} cosas" : $"Guardé {hechos}; {fallas} no se pudieron";
-        panelSubtitulo.Text = fallas == 0 ? "Cada recibo quedó en su cliente y su mes, y los originales en «Acomodados»." : "Las que no se pudieron están marcadas en la lista.";
+        panelSubtitulo.Text = fallas == 0 ? "Cada cosa quedó en su cliente y su mes, y los originales en «Acomodados»." : "Las que no se pudieron están marcadas en la lista.";
         Icono(fallas == 0 ? Tilde : Alerta, fallas == 0 ? Verde : Rojo);
         guardando = false;
         mostrandoResultado = true;
