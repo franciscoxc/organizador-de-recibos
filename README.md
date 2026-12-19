@@ -123,6 +123,13 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   lo que ya leyó de una hoja no lo lee otra vez: ni la primera pasada, que era
   igual a la lectura rápida, ni la ampliada de una foto chica, a la que no hay
   nada que ampliarle. El resultado es el mismo y la tanda tarda menos.
+- La lectura rápida empieza por una pasada liviana, con la versión más chica de
+  los mismos modelos, que lee la hoja en un tercio del tiempo. Si con eso ya se ve
+  el recibo del mes de alguien de la nómina, alcanza. Si no, la hoja se lee como
+  siempre: la que está de costado, la constancia, el recibo de otro mes o sin el
+  mes a la vista, y la que trae el CUIL de alguien que no es de la nómina, que
+  puede ser un segundo recibo mal leído. En Descargas, donde todavía no se sabe de
+  qué cliente es la hoja, alcanza con que traiga un CUIL y diga de qué mes es.
 - Si entre los firmados hay un recibo de otro mes (dice «período de pago 09/2026»
   y la carpeta es la de octubre), no cuenta como firmado de nadie. El renglón del
   cliente lo avisa («6 recibos de septiembre mal ubicados»), también cuando su mes

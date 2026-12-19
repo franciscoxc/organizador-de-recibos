@@ -38,7 +38,9 @@
     <EmbeddedResource Include="$(PkgRapidOcrNet)\models\v5\ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx" LogicalName="modelos/%(Filename)%(Extension)" />
     <!-- PP-OCRv6 small, de modelscope.cn/models/RapidAI/RapidOCR (versión v3.10.0, carpetas onnx/PP-OCRv6 y
          paddle/PP-OCRv6/rec/PP-OCRv6_rec_small). Los SHA256 de los .onnx están en python/rapidocr/default_models.yaml
-         de github.com/RapidAI/RapidOCR. -->
+         de github.com/RapidAI/RapidOCR. Y los tiny de la misma carpeta, para la pasada liviana de la lectura rápida:
+         su diccionario (ppocrv6_tiny_dict.txt) es el que el .onnx de las letras trae adentro, en el dato «character»,
+         con un salto de línea al final; no es el de los small. -->
     <EmbeddedResource Include="modelos\*.*" LogicalName="modelos/%(Filename)%(Extension)" />
     <!-- El ícono grande de la tarjeta. -->
     <Resource Include="app.png" />

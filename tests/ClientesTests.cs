@@ -1905,6 +1905,87 @@ public class ClientesTests(ITestOutputHelper salida)
         Assert.NotEqual(Lector.LadoQueLlega(500, 1800, normal), Lector.LadoQueLlega(500, 1800, ampliado));
     }
 
+    // La pasada liviana del OCR (los modelos tiny) vale solo para la hoja que es, sin dudas, el recibo del mes de alguien
+    // de la nómina. Todo lo demás lo leen los modelos de siempre.
+    [Fact]
+    public void La_pasada_liviana_alcanza_solo_con_el_recibo_del_mes_de_alguien_de_la_nomina()
+    {
+        string[] cuils = [Gomez.Cuil, Rojas.Cuil];
+        bool Alcanza(string texto, string? cuit = Empleador) => Clientes.AlcanzaLaLiviana(texto, cuils, cuit, 10);
+        Assert.True(Alcanza($"CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026"));
+        Assert.False(Alcanza("APELLIDO Y NOMBRE GOMEZ, LUCIA PERIODO DE PAGO 10/2026")); // sin el CUIL de nadie
+        Assert.False(Alcanza($"CUIL {Gomez.Cuil} FIRMA DEL EMPLEADO")); // sin el mes a la vista
+        Assert.False(Alcanza($"CUIL {Gomez.Cuil} PERIODO DE PAGO 09/2026")); // de otro mes
+        Assert.False(Alcanza($"CONSTANCIA DEL TRABAJADOR CUIL {Gomez.Cuil} PERIODO 10/2026"));
+        // El CUIL de alguien que no es de la nómina puede ser el de un segundo recibo en la hoja, mal leído.
+        Assert.False(Alcanza($"CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026 CUIL 20-12345678-6"));
+        // El del empleador, cuando es una persona, no: está en todos sus recibos.
+        Assert.True(Alcanza($"CUIT 20-11222333-9 CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026", "20-11222333-9"));
+        Assert.False(Alcanza($"CUIT 20-11222333-9 CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026", null));
+    }
+
+    // En Descargas no se sabe todavía de qué cliente ni de qué mes es la hoja: alcanza con que parezca un recibo.
+    [Fact]
+    public void En_descargas_la_pasada_liviana_alcanza_con_un_cuil_y_un_mes()
+    {
+        Assert.True(Descargas.AlcanzaLaLiviana($"CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026"));
+        Assert.False(Descargas.AlcanzaLaLiviana("APELLIDO Y NOMBRE GOMEZ, LUCIA PERIODO DE PAGO 10/2026")); // sin CUIL
+        Assert.False(Descargas.AlcanzaLaLiviana($"CUIL {Gomez.Cuil} FIRMA DEL EMPLEADO")); // no dice de qué mes es
+        Assert.False(Descargas.AlcanzaLaLiviana($"CONSTANCIA DEL TRABAJADOR CUIL {Gomez.Cuil} PERIODO 10/2026"));
+        Assert.False(Descargas.AlcanzaLaLiviana($"NOMINA DE EMPLEADOS 10/2026 {Gomez.Cuil} {Rojas.Cuil}"));
+    }
+
+    // La regla llega a la lectura rápida con cada hoja de los firmados: sin eso, la pasada liviana no se haría nunca y
+    // nada lo avisaría (la revisión da lo mismo, más lento).
+    [Fact]
+    public async Task La_revision_le_dice_a_la_lectura_rapida_cuando_alcanza_la_liviana()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", conFirmados: false);
+            File.WriteAllBytes(Path.Combine(Firmados(cliente), "gomez.jpeg"), [0xFF, 0xD8]);
+            var delMes = $"CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026";
+            LeerImagen leer = (_, _, alcanza) => Task.FromResult(new Lectura(alcanza(delMes) && !alcanza($"CUIL {Gomez.Cuil}") ? delMes : "", Ocr: true));
+            var r = await Clientes.Revisar(cliente, 10, 2026, null, leer, new Memoria(Path.Combine(raiz, "memoria.json")), _ => { }, CancellationToken.None);
+            Assert.Equal(Firma.Firmado, r.Renglones.Single(x => x.Empleado.Cuil == Gomez.Cuil).Firma);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Los modelos tiny viajan en el .exe con su propio diccionario: con el de los otros, la pasada liviana leería
+    // cualquier cosa, no alcanzaría nunca y la app andaría bien pero lenta, sin que nada lo muestre.
+    [Fact]
+    public async Task La_pasada_liviana_lee_con_sus_modelos()
+    {
+        var lectores = Lector.Crear();
+        Assert.NotNull(lectores);
+        var ruta = Path.Combine(Path.GetTempPath(), $"liviana-{Guid.NewGuid():N}.png");
+        try
+        {
+            using (var hoja = new SkiaSharp.SKBitmap(1400, 500))
+            using (var lienzo = new SkiaSharp.SKCanvas(hoja))
+            using (var letra = new SkiaSharp.SKFont(SkiaSharp.SKTypeface.Default, 44))
+            using (var tinta = new SkiaSharp.SKPaint { Color = SkiaSharp.SKColors.Black, IsAntialias = true })
+            {
+                lienzo.Clear(SkiaSharp.SKColors.White);
+                lienzo.DrawText($"C.U.I.L. {Gomez.Cuil}", 60, 150, letra, tinta);
+                lienzo.DrawText("PERIODO DE PAGO 10/2026", 60, 300, letra, tinta);
+                using var archivo = File.Create(ruta);
+                hoja.Encode(archivo, SkiaSharp.SKEncodedImageFormat.Png, 100);
+            }
+            string? liviana = null;
+            var l = await lectores.Value.Rapido(ruta, 0, t => { liviana = t; return true; });
+            Assert.NotNull(liviana);
+            Assert.Equal(liviana, l.Texto);
+            Assert.True(Clientes.AlcanzaLaLiviana(liviana, [Gomez.Cuil], Empleador, 10), liviana);
+            // Y quien no la quiere recibe la lectura de siempre.
+            var deSiempre = await lectores.Value.Rapido(ruta, 0, Clientes.SinLiviana);
+            Assert.Single(Clientes.DeLaNomina(deSiempre.Texto, [Gomez.Cuil]));
+        }
+        finally { File.Delete(ruta); }
+    }
+
     // Con el OCR de la app sobre clientes reales: si junto al proyecto hay una carpeta «prueba-clientes» (copia de
     // algunos clientes, que no va al git), se revisa entera y se cuenta qué se encontró. Sin ella, pasa vacía.
     [Fact]

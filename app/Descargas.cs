@@ -127,6 +127,13 @@ public static class Descargas
     // Un PDF que armó la app trae el CUIL en las palabras clave: sus hojas no pasan por el OCR.
     static bool TraeCuil(string texto) => Regex.IsMatch(texto, @"\b\d{2}-?\d{8}-?\d\b");
 
+    // Si con lo que leyó la pasada liviana del OCR alcanza (ver Lector.Crear): la hoja parece el recibo de alguien, con
+    // su CUIL y su mes. Acá todavía no se sabe de qué cliente es: si después su CUIL no aparece en ninguna nómina, va a
+    // la lectura a fondo, que la lee con los modelos de siempre. Con las 214 hojas con OCR de octubre de 2026, la
+    // liviana alcanzó en 140: en las 138 donde las dos leían el mes era el mismo, y nunca trajo a alguien distinto.
+    internal static bool AlcanzaLaLiviana(string texto) =>
+        TraeCuil(texto) && Clientes.MesDelRecibo(texto) is not null && !Clientes.EsConstancia(texto) && !EsNomina(texto);
+
     // El recibo nombra al cliente: todas las palabras de su carpeta («PEREZ JUAN») están en el texto. Desempata cuando
     // el CUIL está en la nómina de dos clientes (alguien que trabaja para los dos).
     static bool NombraAlCliente(string texto, string cliente)
@@ -152,7 +159,7 @@ public static class Descargas
         await Parallel.ForEachAsync(Enumerable.Range(0, archivos.Count), new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = corte },
             async (i, _) =>
             {
-                try { leidos[i] = await Clientes.Leer(archivos[i], true, leer, memoria, TraeCuil, m => avisar($"Leyendo {m}"), corte, unaVez, () => Interlocked.Increment(ref porLeer)); }
+                try { leidos[i] = await Clientes.Leer(archivos[i], true, leer, memoria, TraeCuil, m => avisar($"Leyendo {m}"), corte, unaVez, () => Interlocked.Increment(ref porLeer), AlcanzaLaLiviana); }
                 catch (Exception ex) when (ex is not OperationCanceledException) { avisos.Enqueue($"{archivos[i].Name}: {ex.Message}"); }
             });
 

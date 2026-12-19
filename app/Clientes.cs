@@ -19,8 +19,9 @@ public record Lectura(string Texto, bool Ocr = false, int Giro = 0, double Angul
 // Una hoja de un archivo; la hoja 0 es una foto.
 public record Hallazgo(string Ruta, int Hoja, Lectura Lectura);
 
-// Las fotos y los escaneos los lee el OCR (ver Lector.cs): el motor no sabe de OCR. «buscado» dice si el texto ya trae
-// a alguien de la nómina; mientras no, la lectura a fondo prueba otros giros y más ampliación.
+// Las fotos y los escaneos los lee el OCR (ver Lector.cs): el motor no sabe de OCR. «buscado» dice si con ese texto ya
+// alcanza. A la lectura a fondo, si trae a alguien de la nómina: mientras no, prueba otros giros y más ampliación. A la
+// rápida, si alcanza con lo que leyó su pasada liviana (ver Clientes.AlcanzaLaLiviana); si no, lee como siempre.
 public delegate Task<Lectura> LeerImagen(string ruta, int hoja, Func<string, bool> buscado);
 
 // La huella de una foto o de una hoja escaneada (ver WindowsOcr.Huella): con ella, la misma imagen guardada dos veces,
@@ -645,9 +646,9 @@ public static class Clientes
     // Las fotos y los PDF escaneados pasan por el OCR solo entre los firmados: afuera hay DNI, altas y
     // certificados, que no son recibos y tardarían en leerse.
     // «unaVez» lee la hoja o devuelve lo ya leído de una imagen igual; «falta» avisa de cada hoja que queda sin leer por
-    // no haber OCR en esta pasada.
+    // no haber OCR en esta pasada. «liviana»: si con ese texto alcanza la pasada liviana del OCR; sin ella no se hace.
     internal static async Task<Memoria.Entrada?> Leer(FileInfo f, bool firmado, LeerImagen? leer, Memoria memoria, Func<string, bool> buscado, Action<string> avisar, CancellationToken corte,
-        Func<string, int, Func<Task<Lectura>>, Task<Lectura>>? unaVez = null, Action? falta = null)
+        Func<string, int, Func<Task<Lectura>>, Task<Lectura>>? unaVez = null, Action? falta = null, Func<string, bool>? liviana = null)
     {
         if (memoria.Buscar(f) is { } guardada) return guardada;
         var hojas = new List<Lectura>();
@@ -682,7 +683,7 @@ public static class Clientes
                     Task<Lectura> Leerla() => ConTurno(() =>
                     {
                         avisar($"{f.Name}, hoja {numero}");
-                        return leer(f.FullName, numero, buscado);
+                        return leer(f.FullName, numero, liviana ?? SinLiviana);
                     }, corte);
                     lecturas.Add(unaVez is null ? Leerla() : unaVez(f.FullName, numero, Leerla));
                 }
@@ -699,13 +700,29 @@ public static class Clientes
             Task<Lectura> Leerla() => ConTurno(() =>
             {
                 avisar(f.Name);
-                return leer(f.FullName, 0, buscado);
+                return leer(f.FullName, 0, liviana ?? SinLiviana);
             }, corte);
             hojas.Add(await (unaVez is null ? Leerla() : unaVez(f.FullName, 0, Leerla)));
         }
         else return null;
         if (completa) memoria.Anotar(f, claves, hojas);
         return new(f.Length, f.LastWriteTimeUtc, claves, hojas);
+    }
+
+    // Lo que recibe la lectura rápida de quien no quiere la pasada liviana: al verla, el lector ni la intenta (leerla para
+    // después descartarla suma un tercio al tiempo de la hoja).
+    internal static readonly Func<string, bool> SinLiviana = _ => false;
+
+    /// <summary>Si con lo que leyó la pasada liviana de una hoja de los firmados alcanza: es el recibo de alguien de la
+    /// nómina y de este mes, y no hay señal de que traiga algo más. Lo demás se lee con los modelos de siempre: una
+    /// constancia (de su texto salen la fecha y el tipo), una hoja de otro mes o sin el mes a la vista (hay que estar
+    /// seguro antes de apartarla) y una con el CUIL de otra persona, que puede ser un segundo recibo mal leído.
+    /// «cuit»: el del empleador, que en una persona física también empieza como un CUIL.</summary>
+    internal static bool AlcanzaLaLiviana(string texto, IEnumerable<string> cuils, string? cuit, int mes)
+    {
+        if (DeLaNomina(texto, cuils).Count == 0 || EsConstancia(texto) || MesDelRecibo(texto) is null || OtroMes(texto, mes) is not null) return false;
+        var conocidos = cuils.Append(cuit ?? "").Select(Diez).ToHashSet();
+        return !Regex.Matches(texto, @"(?<!\d)(2[0347])\s?[-.]?\s?(\d{8})(?!\d{2})").Any(m => !conocidos.Contains(m.Groups[1].Value + m.Groups[2].Value));
     }
 
     // Una hoja de recibo con texto, leída como al separar a mano: de ahí salen el «APELLIDO Y NOMBRE» y el empleador.
@@ -770,7 +787,7 @@ public static class Clientes
                 try
                 {
                     leidos[i] = await Leer(lista[i], EnFirmados(lista[i]), leer, memoria, Buscado, m => avisar($"{nombre}: {m}"), corte,
-                        unaVez, () => Interlocked.Increment(ref porLeer));
+                        unaVez, () => Interlocked.Increment(ref porLeer), t => AlcanzaLaLiviana(t, porCuil.Keys, nomina.Cuit, mes));
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { errores[i] = $"{lista[i].Name}: {ex.Message}"; }
             });
