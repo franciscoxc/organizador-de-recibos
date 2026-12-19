@@ -119,6 +119,10 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   hojas están repetidas en varios PDF, la app las reconoce por la huella de la
   imagen y no las vuelve a leer, ni siquiera a fondo. Tampoco las repite en el PDF
   que guarda de cada empleado.
+- La lectura a fondo no repite una pasada que daría lo mismo. Con la app abierta,
+  lo que ya leyó de una hoja no lo lee otra vez: ni la primera pasada, que era
+  igual a la lectura rápida, ni la ampliada de una foto chica, a la que no hay
+  nada que ampliarle. El resultado es el mismo y la tanda tarda menos.
 - Si entre los firmados hay un recibo de otro mes (dice «período de pago 09/2026»
   y la carpeta es la de octubre), no cuenta como firmado de nadie. El renglón del
   cliente lo avisa («6 recibos de septiembre mal ubicados»), también cuando su mes

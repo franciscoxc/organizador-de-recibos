@@ -85,11 +85,29 @@ static class Lector
         return mejor;
     }
 
+    // Lo que ya se leyó con la app abierta, de los mismos puntos y con el mismo tamaño para el detector, no se lee otra
+    // vez: da lo mismo, sea cual sea el motivo de la segunda lectura. En la PC del estudio (18/12/2026) una foto de
+    // WhatsApp tardaba 34 s por pasada, y la lectura a fondo repetía dos iguales a la rápida: la «derecha» y la
+    // «ampliada», que a una foto de 1200x1600 no la amplía.
+    // shortcut: no se vacía; son unos KB por hoja leída. Si una sesión de miles de hojas lo hace notar, ponerle tope.
+    static readonly ConcurrentDictionary<(string Puntos, int Ancho, int Lado), OcrResult> Leidas = new();
+
     static OcrResult Leer(RapidOcr motor, byte[] px, int ancho, int alto, RapidOcrOptions opciones)
     {
+        var clave = (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(px)), ancho, LadoQueLlega(ancho, alto, opciones));
+        if (Leidas.TryGetValue(clave, out var leida)) return leida;
         using var bmp = new SKBitmap(new SKImageInfo(ancho, alto, SKColorType.Bgra8888, SKAlphaType.Opaque));
         Marshal.Copy(px, 0, bmp.GetPixels(), px.Length);
-        return motor.Detect(bmp, opciones, CancellationToken.None);
+        return Leidas[clave] = motor.Detect(bmp, opciones, CancellationToken.None);
+    }
+
+    // El lado largo con que la hoja llega al detector, que es lo único que cambia entre la lectura normal y la ampliada.
+    // El motor primero agranda la hoja si su lado corto no llega a LimitSideLen, y después la achica si el largo pasa de
+    // MaxSideLen: la que no pasa del límite normal llega igual con cualquiera de los dos.
+    internal static int LadoQueLlega(int ancho, int alto, RapidOcrOptions opciones)
+    {
+        var largo = Math.Max(ancho, alto) * Math.Max(1.0, (double)opciones.LimitSideLen / Math.Min(ancho, alto));
+        return largo <= Normal.MaxSideLen ? Normal.MaxSideLen : opciones.MaxSideLen;
     }
 
     // Una hoja de costado da renglones más altos que anchos (el detector los encuentra igual, parados).

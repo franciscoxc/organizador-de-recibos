@@ -1889,6 +1889,22 @@ public class ClientesTests(ITestOutputHelper salida)
         finally { Directory.Delete(raiz, true); }
     }
 
+    // La lectura a fondo no repite la pasada «ampliada» de una hoja que ya entra en el límite normal: al detector le
+    // llega igual. A la que no entra, o a la angosta que el motor agranda hasta pasarlo, sí hay que leerla ampliada.
+    [Fact]
+    public void Una_hoja_chica_le_llega_igual_al_detector_normal_que_ampliada()
+    {
+        var normal = RapidOcrNet.RapidOcrOptions.PPOCRv6;
+        var ampliado = normal with { MaxSideLen = 3200 };
+        // Una foto de WhatsApp.
+        Assert.Equal(Lector.LadoQueLlega(1200, 1600, normal), Lector.LadoQueLlega(1200, 1600, ampliado));
+        Assert.Equal(Lector.LadoQueLlega(1600, 1200, normal), Lector.LadoQueLlega(1600, 1200, ampliado));
+        // Un escaneo dibujado a 3000 puntos.
+        Assert.NotEqual(Lector.LadoQueLlega(2103, 3000, normal), Lector.LadoQueLlega(2103, 3000, ampliado));
+        // Angosta: con el lado corto en 736 su lado largo pasa de 2000.
+        Assert.NotEqual(Lector.LadoQueLlega(500, 1800, normal), Lector.LadoQueLlega(500, 1800, ampliado));
+    }
+
     // Con el OCR de la app sobre clientes reales: si junto al proyecto hay una carpeta «prueba-clientes» (copia de
     // algunos clientes, que no va al git), se revisa entera y se cuenta qué se encontró. Sin ella, pasa vacía.
     [Fact]
