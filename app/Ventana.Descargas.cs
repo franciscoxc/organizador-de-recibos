@@ -79,7 +79,7 @@ public partial class Ventana
         if (carpetaDescargas is not null && Directory.Exists(carpetaDescargas)) d.InitialDirectory = carpetaDescargas;
         if (d.ShowDialog(this) != true) return;
         // Adentro de la de los clientes no: ahí cada archivo ya tiene su lugar, y «Acomodados» quedaría en la unidad del estudio.
-        if (RaizClientes(DateTime.Today.Year).Raiz is { } raiz && (d.FolderName + "\\").StartsWith(raiz.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
+        if ((RaizDelAnio(DateTime.Today.Year) ?? RaizDelAnio(DateTime.Today.Year - 1)) is { } raiz && (d.FolderName + "\\").StartsWith(raiz.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))
         {
             EstadoDescargas("⚠ Esa carpeta está adentro de la de los clientes: elegí una de esta PC.");
             return;
@@ -112,6 +112,8 @@ public partial class Ventana
         guardarDescargas.IsEnabled = false;
         var hoy = DateTime.Today;
         var (raiz, esperada) = await Task.Run(() => RaizClientes(hoy.Year));
+        // En enero la carpeta del año nuevo puede no estar todavía, y lo que se baja es de diciembre: alcanza con la del anterior.
+        raiz ??= await Task.Run(() => RaizDelAnio(hoy.Year - 1));
         if (g != generacionDescargas) return;
         // El botón dice adónde va lo que se guarda («Guardar en Z:…»), aunque todavía no se haya abierto Clientes.
         raizActual ??= raiz;
@@ -180,7 +182,7 @@ public partial class Ventana
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (g == generacionDescargas) EstadoDescargas($"⚠ {ex.Message}");
+            if (g == generacionDescargas) EstadoDescargas($"⚠ {Recibos.Motivo(ex)}");
         }
     }
 
@@ -461,7 +463,7 @@ public partial class Ventana
         catch (Exception ex)
         {
             suyo = [];
-            destino.Children.Add(Nota($"⚠ {ex.Message}"));
+            destino.Children.Add(Nota($"⚠ {Recibos.Motivo(ex)}"));
         }
         if (turno != turnoPlanDescarga || elegida != f || muestra != Muestra.Cliente || !panelDeDescargas) return;
         destino.Children.Clear();
@@ -508,7 +510,7 @@ public partial class Ventana
         try { nuevo = await Task.Run(() => Descargas.Planear(b)); }
         catch (Exception ex)
         {
-            guardarDescargasTexto.Text = ex.Message;
+            guardarDescargasTexto.Text = Recibos.Motivo(ex);
             Luego(2600, () => { if (!guardando) guardarDescargasTexto.Text = TextoGuardarDescargas; });
             return;
         }
@@ -586,7 +588,7 @@ public partial class Ventana
             {
                 fallas++;
                 Marcar(p.Marca, ok: false);
-                p.Texto.Text = p.Texto.Text.Length > 0 ? $"{p.Texto.Text} · no se pudo: {ex.Message}" : $"no se pudo: {ex.Message}";
+                p.Texto.Text = p.Texto.Text.Length > 0 ? $"{p.Texto.Text} · no se pudo: {Recibos.Motivo(ex)}" : $"no se pudo: {Recibos.Motivo(ex)}";
                 p.Texto.Visibility = Visibility.Visible;
                 p.Texto.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCriticalBrush");
             }

@@ -107,50 +107,63 @@ static class Pdfium
     public record Imagen(byte[] Pixeles, int Ancho, int Alto, double AnchoPt, double AltoPt);
 
     /// <summary>La hoja (desde 0) en BGRA sobre blanco, a esa resolución o menos si no entra en maxLado.</summary>
-    public static Imagen Dibujar(string ruta, int indice, double dpi, int maxLado) => Dibujar(File.ReadAllBytes(ruta), indice, dpi, maxLado);
+    public static Imagen Dibujar(string ruta, int indice, double dpi, int maxLado)
+    {
+        lock (Llave)
+            // Del disco y no de la memoria: de un PDF de 333 MB lee solo la hoja que dibuja.
+            if (FPDF_LoadDocument(ruta, null) is var doc && doc != IntPtr.Zero) return Dibujar(doc, indice, dpi, maxLado);
+        return Dibujar(File.ReadAllBytes(ruta), indice, dpi, maxLado); // una ruta que PDFium no puede abrir (más de 260 letras)
+    }
 
     /// <summary>Lo mismo con un PDF que está en memoria: la vista previa de las iniciales, que todavía no se guardó.</summary>
     public static Imagen Dibujar(byte[] bytes, int indice, double dpi, int maxLado)
     {
         lock (Llave)
         {
-            // Desde memoria: así no importa cómo codifica PDFium las rutas con acentos.
             var datos = Marshal.AllocHGlobal(bytes.Length);
-            Marshal.Copy(bytes, 0, datos, bytes.Length);
-            var doc = FPDF_LoadMemDocument(datos, bytes.Length, null);
             try
             {
+                Marshal.Copy(bytes, 0, datos, bytes.Length);
+                var doc = FPDF_LoadMemDocument(datos, bytes.Length, null);
                 if (doc == IntPtr.Zero) throw new InvalidDataException("PDFium no pudo abrir el PDF");
-                var pagina = FPDF_LoadPage(doc, indice);
-                try
-                {
-                    double anchoPt = FPDF_GetPageWidth(pagina), altoPt = FPDF_GetPageHeight(pagina);
-                    var escala = Math.Min(dpi / 72, maxLado / Math.Max(anchoPt, altoPt));
-                    int ancho = (int)(anchoPt * escala), alto = (int)(altoPt * escala);
-                    var pixeles = new byte[ancho * alto * 4];
-                    var fijado = GCHandle.Alloc(pixeles, GCHandleType.Pinned);
-                    try
-                    {
-                        const int Bgra = 4;
-                        var bmp = FPDFBitmap_CreateEx(ancho, alto, Bgra, fijado.AddrOfPinnedObject(), ancho * 4);
-                        FPDFBitmap_FillRect(bmp, 0, 0, ancho, alto, 0xFFFFFFFF);
-                        FPDF_RenderPageBitmap(bmp, pagina, 0, 0, ancho, alto, 0, 0);
-                        FPDFBitmap_Destroy(bmp);
-                    }
-                    finally { fijado.Free(); }
-                    return new Imagen(pixeles, ancho, alto, anchoPt, altoPt);
-                }
-                finally { FPDF_ClosePage(pagina); }
+                return Dibujar(doc, indice, dpi, maxLado);
             }
-            finally
-            {
-                if (doc != IntPtr.Zero) FPDF_CloseDocument(doc);
-                Marshal.FreeHGlobal(datos);
-            }
+            finally { Marshal.FreeHGlobal(datos); }
         }
     }
 
+    // Con la llave tomada. Cierra el documento.
+    static Imagen Dibujar(IntPtr doc, int indice, double dpi, int maxLado)
+    {
+        try
+        {
+            var pagina = FPDF_LoadPage(doc, indice);
+            try
+            {
+                double anchoPt = FPDF_GetPageWidth(pagina), altoPt = FPDF_GetPageHeight(pagina);
+                var escala = Math.Min(dpi / 72, maxLado / Math.Max(anchoPt, altoPt));
+                int ancho = (int)(anchoPt * escala), alto = (int)(altoPt * escala);
+                var pixeles = new byte[ancho * alto * 4];
+                var fijado = GCHandle.Alloc(pixeles, GCHandleType.Pinned);
+                try
+                {
+                    const int Bgra = 4;
+                    var bmp = FPDFBitmap_CreateEx(ancho, alto, Bgra, fijado.AddrOfPinnedObject(), ancho * 4);
+                    FPDFBitmap_FillRect(bmp, 0, 0, ancho, alto, 0xFFFFFFFF);
+                    FPDF_RenderPageBitmap(bmp, pagina, 0, 0, ancho, alto, 0, 0);
+                    FPDFBitmap_Destroy(bmp);
+                }
+                finally { fijado.Free(); }
+                return new Imagen(pixeles, ancho, alto, anchoPt, altoPt);
+            }
+            finally { FPDF_ClosePage(pagina); }
+        }
+        finally { FPDF_CloseDocument(doc); }
+    }
+
     [DllImport(Dll)] static extern void FPDF_InitLibrary();
+    // PDFium espera la ruta en UTF-8: con el ANSI de Windows, las que tienen acentos o eñes no abren.
+    [DllImport(Dll)] static extern IntPtr FPDF_LoadDocument([MarshalAs(UnmanagedType.LPUTF8Str)] string ruta, string? password);
     [DllImport(Dll)] static extern IntPtr FPDF_LoadMemDocument(IntPtr data, int size, string? password);
     [DllImport(Dll)] static extern void FPDF_CloseDocument(IntPtr doc);
     [DllImport(Dll)] static extern IntPtr FPDF_LoadPage(IntPtr doc, int index);

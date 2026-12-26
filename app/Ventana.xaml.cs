@@ -195,7 +195,7 @@ public partial class Ventana : Window
             if (r.YaEstaban.Count > 0)
                 problems.Add(r.YaEstaban.Count == 1 ? "1 recibo ya estaba separado y no lo reemplacé. Para rehacerlo, borrá antes el viejo."
                     : $"{r.YaEstaban.Count} recibos ya estaban separados y no los reemplacé. Para rehacerlos, borrá antes los viejos.");
-            if (r.Nominas.Count > 0) nomina = r.Nominas[^1];
+            if (r.Nominas.Count > 0) nomina = Recibos.Ultima(r.Nominas);
             // Se revisa si llegó una nómina, o si llegaron recibos del mes de la que ya estaba cargada.
             if (nomina is { } n && (r.Nominas.Count > 0 || r.Creados.Concat(r.YaEstaban).Any(c => c.EndsWith(Recibos.Sufijo(n), StringComparison.OrdinalIgnoreCase))))
             {
@@ -216,7 +216,7 @@ public partial class Ventana : Window
         }
         catch (Exception ex)
         {
-            problems.Add(ex.Message);
+            problems.Add(Recibos.Motivo(ex));
         }
         finally
         {
@@ -558,7 +558,9 @@ public partial class Ventana : Window
             }
             // El que está se muestra como su archivo, que sale del texto del recibo y es exacto; el que falta,
             // como lo leyó el OCR en la nómina, que puede tener algún error: por eso lleva el CUIL.
-            var nombre = ok ? Path.GetFileName(recibo!)[..^Recibos.Sufijo(n).Length] : e.Nombre.Length > 0 ? e.Nombre : e.Cuil;
+            // Solo si el archivo se llama como los nombra la app: «PEREZ.pdf» es más corto que « 10 2026.pdf».
+            var nombre = Path.GetFileName(recibo) is { } archivo && archivo.EndsWith(Recibos.Sufijo(n), StringComparison.OrdinalIgnoreCase)
+                ? archivo[..^Recibos.Sufijo(n).Length] : e.Nombre.Length > 0 ? e.Nombre : e.Cuil;
             if (f.Ok != ok || f.PorNombre != porNombre || f.Recibo != recibo)
             {
                 var fila = f;
@@ -640,7 +642,7 @@ public partial class Ventana : Window
                 var maxAlto = Math.Clamp(desplazar.MaxHeight - 90, 140, 320);
                 cargado = await Hojas([.. Enumerable.Range(1, n).Select(i => new Hallazgo(recibo, i, new Lectura("")))], leyenda, maxAlto)!();
             }
-            catch (Exception ex) { cargado = [Nota($"No pude mostrarlo: {ex.Message}")]; }
+            catch (Exception ex) { cargado = [Nota($"No pude mostrarlo: {Recibos.Motivo(ex)}")]; }
             f.Adentro.Children.Clear();
             foreach (var c in cargado) f.Adentro.Children.Add(c);
         }

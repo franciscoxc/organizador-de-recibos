@@ -52,6 +52,7 @@ public partial class Ventana
         // Lo que ya revisó la pestaña sirve tal cual; los ocultos no se leen allá, y acá se leen rápido, sin las fotos.
         var hojas = new List<Planilla.Hoja>();
         var sinNomina = new List<string>();
+        var aMedias = new List<string>();
         for (var i = 0; i < suyos.Count; i++)
         {
             var ruta = suyos[i];
@@ -63,6 +64,8 @@ public partial class Ventana
             if (!Sigue()) return;
             if (r?.Nomina is null) sinNomina.Add(Path.GetFileName(ruta));
             else hojas.Add(Planilla.Armar(r));
+            // Un empleado de la nómina que no se pudo leer no está en la planilla: quedaría sin cobertura y sin que nadie lo note.
+            aMedias.AddRange((r?.ParaMirar ?? []).Where(a => a.StartsWith("nómina: ")).Select(a => $"{r!.Cliente}: {a}"));
         }
         hojasPlanilla = hojas;
 
@@ -78,6 +81,8 @@ public partial class Ventana
                     t.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
                     return t;
                 }
+                if (aMedias.Count > 0) lista.Add(Seccion("Para mirar antes de mandarla"));
+                foreach (var a in aMedias) lista.Add(Nota($"⚠ {a}"));
                 // Primero lo que la app dejó afuera y por qué, después la lista con las novedades del mes.
                 if (noVan > 0)
                 {

@@ -85,7 +85,7 @@ public partial class Ventana
     List<(FilaCliente Fila, Escritura E, TextBlock Marca, TextBlock Texto)> plan = [], planCliente = [];
     StackPanel? paraGuardar; // la sección «Para guardar» del cliente que muestra el panel
     int turnoPlanCliente;
-    // El renglón de cada empleado del panel, por CUIL: ahí van los íconos de lo que se le va a guardar.
+    // El renglón de cada recibo del panel, por su clave (ver Renglon): ahí van los íconos de lo que se le va a guardar.
     readonly Dictionary<string, Ranura> ranuras = new();
     // El ícono «se guarda derecho» de cada uno: al recalcular el plan (por tildar iniciales) se reusa y no vuelve a entrar.
     readonly Dictionary<string, (FrameworkElement Caja, TextBlock Glifo)> iconosPlan = new();
@@ -619,6 +619,14 @@ public partial class Ventana
             (memoria, memoriaDe) = (mem, (mes, anio));
         }
         await PrepararLector();
+        // Uno que ahora no se puede leer (la red, un archivo que otra PC está guardando) no deja sin revisar a los que siguen: queda
+        // en amarillo, con el motivo.
+        void NoSeLeyo(FilaCliente fila, Exception ex)
+        {
+            leyendo = null;
+            Rueda(fila, false);
+            ResolverCliente(fila, new Revision(fila.Nombre, mes, anio, fila.Ruta, null, fila.Ruta, [], [], []) { ParaMirar = [$"no lo pude leer: {Recibos.Motivo(ex)}"] });
+        }
         try
         {
             // Los que no tienen carpeta del mes ni firmados, antes de armar la lista: así no aparecen para irse enseguida.
@@ -626,8 +634,10 @@ public partial class Ventana
             {
                 var todos = Clientes.ConSueldos(raiz, anio);
                 var delMes = todos.ToDictionary(c => c, c => Clientes.CarpetaDelMes(c, mes, anio));
-                return (todos, todos.Where(c => delMes[c] is null).ToList(),
-                    todos.Where(c => delMes[c] is { } m && !Clientes.JuntaFirmas(c, m, mes, anio)).ToList());
+                // El que no se pudo leer no se oculta: va en amarillo, con el motivo.
+                bool Leido(string c) => Clientes.NoLeido(c).Count == 0;
+                return (todos, todos.Where(c => delMes[c] is null && Leido(c)).ToList(),
+                    todos.Where(c => delMes[c] is { } m && !Clientes.JuntaFirmas(c, m, mes, anio) && Leido(c)).ToList());
             }, corte);
             if (g != generacionClientes) return;
             sinCarpeta.UnionWith(sinMes);
@@ -656,7 +666,14 @@ public partial class Ventana
                 EstadoClientes($"{++vistos} de {porCliente.Values.Count(f => !EsOculto(f))} · {fila.Nombre}");
                 leyendo = fila;
                 // Con la huella también acá: a lo leído antes de que existiera se le saca, y las copias se reconocen.
-                var rapida = await Task.Run(() => Clientes.Revisar(ruta, mes, anio, ocr, null, mem, _ => { }, corte, Huella), corte);
+                Revision rapida;
+                try { rapida = await Task.Run(() => Clientes.Revisar(ruta, mes, anio, ocr, null, mem, _ => { }, corte, Huella), corte); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (g != generacionClientes) return;
+                    NoSeLeyo(fila, ex);
+                    continue;
+                }
                 if (g != generacionClientes) return;
                 leyendo = null;
                 // Sin OCR en esta PC no hay segunda pasada: lo que se pudo revisar es esto.
@@ -703,6 +720,11 @@ public partial class Ventana
                     ResolverCliente(fila, r);
                     _ = Task.Run(mem.Guardar);
                 }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (g != generacionClientes) return;
+                    NoSeLeyo(fila, ex);
+                }
                 finally { turnoLectura.Release(); }
             }
             resumenListo = true;
@@ -743,7 +765,7 @@ public partial class Ventana
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            if (g == generacionClientes) EstadoClientes($"⚠ {ex.Message}");
+            if (g == generacionClientes) EstadoClientes($"⚠ {Recibos.Motivo(ex)}");
         }
     }
 
@@ -1144,6 +1166,9 @@ public partial class Ventana
     // los recibos y faltan firmas (amarillo), 2 están todos, 3 sin datos para revisar.
     static (string Glifo, Brush? Color, string Texto, int Grupo) Resumen(Revision r)
     {
+        var cosas = r.ParaMirar.Count == 1 ? "1 cosa para mirar" : $"{r.ParaMirar.Count} cosas para mirar";
+        // Lo que no se pudo leer no se sabe si está. El motivo va en el panel: en el renglón no entra.
+        if (r.Nomina is null && r.ParaMirar.Count > 0) return (Alerta, Amarillo, cosas, 1);
         if (r.CarpetaMes is null) return (Raya, null, $"sin carpeta de {Clientes.NombreMes(r.Mes).ToLowerInvariant()}", 3);
         if (r.Nomina is null) return (Pregunta, null, "sin nómina", 3);
         var recibos = r.Renglones.Count(FaltaElRecibo);
@@ -1161,13 +1186,14 @@ public partial class Ventana
         if (DeQueMeses(r.OtrosMeses) is { } ajenos) partes.Add(r.OtrosMeses.Count == 1 ? $"1 recibo de {ajenos} mal ubicado" : $"{r.OtrosMeses.Count} recibos de {ajenos} mal ubicados");
         if (sinLeer > 0) partes.Add($"{sinLeer} sin identificar");
         if (mirar > 0) partes.Add(mirar == 1 ? "1 ilegible, revisar" : $"{mirar} ilegibles, revisar");
+        if (r.ParaMirar.Count > 0) partes.Add(cosas);
         var texto = string.Join(" · ", partes);
         if (recibos > 0) return (Cruz, Rojo, texto, 0);
         if (r.Firmados is null) return (Reloj, Amarillo, texto, 1);
         if (firmas > 0) return (Lapiz, Amarillo, texto, 1);
         var todos = $"{r.Renglones.Count} de {r.Renglones.Count}";
         // Están todos, pero hay recibos de otro mes en la carpeta: no es un «todo bien», hay algo para acomodar.
-        if (r.DeOtroMesPendientes.Any()) return (Alerta, Amarillo, $"{todos} · {texto}", 1);
+        if (r.DeOtroMesPendientes.Any() || r.ParaMirar.Count > 0) return (Alerta, Amarillo, $"{todos} · {texto}", 1);
         return (Tilde, Verde, partes.Count > 0 ? $"{todos} · {texto}" : todos, 2);
     }
 
@@ -1207,7 +1233,8 @@ public partial class Ventana
             if (Clientes.NoMandoNada(r)) lista.Add(UltimoRecurso(f));
             lista.Add(alertaArt);
             if (r.Nomina is not null) lista.Add(Seccion("Empleados"));
-            if (r.CarpetaMes is null) lista.Add(Nota($"No encontré la carpeta de {mes.ToLowerInvariant()} adentro de la de sueldos."));
+            if (r.Nomina is null && r.ParaMirar.Count > 0) lista.Add(Nota("No pude leer todo lo de este cliente. Para probar otra vez, tocá «Revisar de nuevo»."));
+            else if (r.CarpetaMes is null) lista.Add(Nota($"No encontré la carpeta de {mes.ToLowerInvariant()} adentro de la de sueldos."));
             else if (r.Nomina is null) lista.Add(Nota("No encontré la nómina de AFIP del mes: un PDF con «NOMINA» en el nombre."));
             else
             {
@@ -1221,7 +1248,7 @@ public partial class Ventana
                 foreach (var g in r.Ilegibles.GroupBy(h => h.Ruta, StringComparer.OrdinalIgnoreCase))
                     lista.Add(ConPrevia(TextoEnlace($"No encontré a nadie de la nómina en {Path.GetFileName(g.Key)}"), Hojas(g.ToList())));
             }
-            foreach (var a in r.Avisos.Take(4)) lista.Add(Nota($"⚠ {a}"));
+            foreach (var a in r.ParaMirar.Concat(r.Avisos.Where(a => !r.ParaMirar.Contains($"nómina: {a}")).Take(4))) lista.Add(Nota($"⚠ {a}"));
             // Lo que se guarda de cada empleado va como un ícono en su renglón; acá, solo lo que no es de nadie.
             if (r.Nomina is not null) lista.Add(seccion);
             lista.Add(art);
@@ -1531,7 +1558,7 @@ public partial class Ventana
         List<Escritura> suyo;
         var llevar = malUbicados.ToHashSet(StringComparer.OrdinalIgnoreCase);
         try { suyo = await Task.Run(() => Clientes.Planear(r, suyos, llevar)); }
-        catch (Exception ex) { suyo = []; destino.Children.Clear(); destino.Children.Add(Nota($"⚠ {ex.Message}")); }
+        catch (Exception ex) { suyo = []; destino.Children.Clear(); destino.Children.Add(Nota($"⚠ {Recibos.Motivo(ex)}")); }
         if (turno != turnoPlanCliente || elegida != f || muestra != Muestra.Cliente) return;
         destino.Children.Clear();
 
@@ -1541,16 +1568,16 @@ public partial class Ventana
         var marcas = new Dictionary<Escritura, (TextBlock Marca, TextBlock Texto)>();
         var conIcono = new HashSet<string>();
         foreach (var e in suyo)
-            if (e.Empleado is { } emp && ranuras.TryGetValue(emp.Cuil, out var ranura) && EnRenglon(r, e, ranura, conIcono) is { } marca)
+            if (e.Clave is { } clave && ranuras.TryGetValue(clave, out var ranura) && EnRenglon(r, e, ranura, conIcono) is { } marca)
                 marcas[e] = (marca, ranura.Debajo);
         // El original mal ubicado que pasa aparte acusa recibo en su renglón del recuadro naranja.
         foreach (var e in suyo.Where(e => e.Accion == Accion.Acomodar))
             if (lineasOtroMes.TryGetValue(e.Ruta, out var linea)) marcas[e] = linea;
         // Si al recalcular ya no va el de alguno, sus íconos se desvanecen.
-        foreach (var cuil in iconosPlan.Keys.Except(conIcono).ToList())
+        foreach (var clave in iconosPlan.Keys.Except(conIcono).ToList())
         {
-            var (caja, _) = iconosPlan[cuil];
-            iconosPlan.Remove(cuil);
+            var (caja, _) = iconosPlan[clave];
+            iconosPlan.Remove(clave);
             Opacidad(caja, 0, alTerminar: () => (caja.Parent as Panel)?.Children.Remove(caja));
         }
         var resto = suyo.Where(e => !marcas.ContainsKey(e)).ToList();
@@ -1581,9 +1608,9 @@ public partial class Ventana
         // Las iniciales ya tienen en el renglón su casilla y su lupa: la lupa es la que acusa recibo.
         if (e.Accion == Accion.Iniciales) return ranura.Lupa;
         if (e.Accion != Accion.Corregido) return null;
-        var cuil = e.Empleado!.Cuil;
-        conIcono.Add(cuil);
-        if (iconosPlan.TryGetValue(cuil, out var ya)) return ya.Glifo;
+        var clave = e.Clave!;
+        conIcono.Add(clave);
+        if (iconosPlan.TryGetValue(clave, out var ya)) return ya.Glifo;
         var carpeta = Path.GetFileName(Path.GetDirectoryName(e.Ruta));
         var explica = e.Hojas.Count == 1
             ? $"Se guardará derecho y con más contraste, en «{carpeta}». Tocalo para ver cómo va a quedar."
@@ -1611,7 +1638,7 @@ public partial class Ventana
         var caja = new StackPanel { Orientation = Orientation.Horizontal, Children = { boton } };
         if (Clientes.NombreCorregido(e) is { } corregido) caja.Children.Add(Lapicito(corregido));
         ranura.Acciones.Children.Add(caja);
-        iconosPlan[cuil] = (caja, glifo);
+        iconosPlan[clave] = (caja, glifo);
         return glifo;
     }
 
@@ -1652,13 +1679,13 @@ public partial class Ventana
         }
         var adentro = new StackPanel();
         try { foreach (var c in await cargar()) adentro.Children.Add(c); }
-        catch (Exception ex) { adentro.Children.Add(Nota($"No pude armar la vista previa: {ex.Message}")); }
+        catch (Exception ex) { adentro.Children.Add(Nota($"No pude armar la vista previa: {Recibos.Motivo(ex)}")); }
         caja.Child = adentro;
         adentro.Measure(new Size(Math.Max(200, panelLista.ActualWidth - 24), double.PositiveInfinity));
         Resorte.Animar((caja, "alto"), adentro.DesiredSize.Height, v => caja.Height = Math.Max(0, v), rigidez: 260, rebote: 0.1);
     }
 
-    // Los CUIL de este cliente que el usuario eligió para estamparles las iniciales.
+    // Los renglones de este cliente que el usuario eligió para estamparles las iniciales, por su clave.
     IReadOnlySet<string> ElegidosDe(FilaCliente f) => elegidos
         .Where(e => e.StartsWith(f.Ruta + "|", StringComparison.OrdinalIgnoreCase)).Select(e => e[(f.Ruta.Length + 1)..]).ToHashSet();
 
@@ -1708,7 +1735,7 @@ public partial class Ventana
             var completa = r.Renglones.Any(x => x.Firmado.Any(h => h.Ruta.Equals(e.Ruta, StringComparison.OrdinalIgnoreCase)));
             var hojas = e.Hojas.Count == 1 ? "1 hoja" : $"{e.Hojas.Count} hojas";
             Grupo(Hoja, Path.GetFileNameWithoutExtension(e.Ruta), completa ? "Se le sumarán al final los que le faltaban:" : "Se juntarán todos los firmados en un PDF:", [e],
-                _ => completa ? $"{string.Join(", ", suman.Select(x => x.Nombre))} ({hojas})" : $"{(suman.Count == 1 ? "1 recibo" : $"{suman.Count} recibos")} en {hojas}");
+                _ => completa ? $"{string.Join(", ", suman.Select(x => x.Titulo))} ({hojas})" : $"{(suman.Count == 1 ? "1 recibo" : $"{suman.Count} recibos")} en {hojas}");
         }
         foreach (var e in items.Where(e => e.Accion == Accion.Lista))
             Grupo(Hoja, Path.GetFileNameWithoutExtension(e.Ruta), "", [e], _ => "La lista de los que faltan");
@@ -1836,7 +1863,7 @@ public partial class Ventana
             _ => (Lapiz, Amarillo, ConBaja($"{(baja is null ? "falta la firma" : "falta la liquidación final firmada")} · CUIL {x.Empleado.Cuil}"),
                 baja is null ? "Falta la firma: está su recibo sin firmar, pero no volvió firmado" : "Se fue en el mes: está su liquidación final sin firmar, pero no volvió firmada"),
         };
-        if (f.Revision is { } revision && DeQueMeses(revision.OtrosMeses, x.Empleado.Cuil) is { } ajeno)
+        if (!x.Sac && f.Revision is { } revision && DeQueMeses(revision.OtrosMeses, x.Empleado.Cuil) is { } ajeno)
         {
             var llego = x.Firma == Firma.Falta ? $"llegó el de {ajeno}" : $"además hay uno de {ajeno}";
             nota = nota.Length > 0 ? $"{nota} · {llego}" : llego;
@@ -1851,7 +1878,7 @@ public partial class Ventana
                 new TextBlock { Text = glifo, FontFamily = (FontFamily)FindResource("Iconos"), FontSize = 8, Foreground = color == Amarillo ? TintaOscura : Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
             }
         };
-        var nombre = new TextBlock { Text = x.Nombre.Length > 0 ? x.Nombre : x.Empleado.Cuil, FontSize = 13, TextWrapping = TextWrapping.Wrap };
+        var nombre = new TextBlock { Text = x.Nombre.Length > 0 ? x.Titulo : x.Empleado.Cuil, FontSize = 13, TextWrapping = TextWrapping.Wrap };
         nombre.SetResourceReference(TextBlock.ForegroundProperty, "TextFillColorPrimaryBrush");
         var textos = new StackPanel { Children = { nombre } };
         // La nota de abajo está siempre, aunque vacía: si falla lo que se le guarda, ahí se dice por qué.
@@ -1885,7 +1912,7 @@ public partial class Ventana
         CheckBox? casilla = null;
         if (x.Firma == Firma.Falta && sinFirmar is not null)
         {
-            var clave = $"{f.Ruta}|{x.Empleado.Cuil}";
+            var clave = $"{f.Ruta}|{x.Clave}";
             casilla = new CheckBox
             {
                 Content = "Firmar iniciales", FontSize = 12, Margin = new(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top, IsChecked = elegidos.Contains(clave),
@@ -1908,7 +1935,7 @@ public partial class Ventana
         }
         if (casilla is null)
         {
-            ranuras[x.Empleado.Cuil] = new(acciones, debajo, despliegue, nombre.Text, null, null);
+            ranuras[x.Clave] = new(acciones, debajo, despliegue, nombre.Text, null, null);
             return new StackPanel { Children = { ConPrevia(izquierda, Hojas(hojas, leyenda), acciones, x.Firmado.Count > 0 ? "Ver el recibo" : "Ver el recibo sin firmar", grupo: Derecha), despliegue } };
         }
 
@@ -1943,7 +1970,7 @@ public partial class Ventana
             if (viendo) await VerIniciales(cajaIniciales, hojaSinFirmar, viendo = false);
         };
         var derecha = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Children = { casilla, lupa, acciones } };
-        ranuras[x.Empleado.Cuil] = new(acciones, debajo, despliegue, nombre.Text, lupaGlifo, casilla);
+        ranuras[x.Clave] = new(acciones, debajo, despliegue, nombre.Text, lupaGlifo, casilla);
         return new StackPanel { Children = { ConPrevia(izquierda, Hojas(hojas, leyenda), derecha, "Ver el recibo sin firmar", grupo: Derecha), despliegue } };
     }
 
@@ -2037,7 +2064,7 @@ public partial class Ventana
                 Medir();
                 List<UIElement> cargado;
                 try { cargado = await cargar(); }
-                catch (Exception ex) { cargado = [Nota($"No pude mostrarlo: {ex.Message}")]; }
+                catch (Exception ex) { cargado = [Nota($"No pude mostrarlo: {Recibos.Motivo(ex)}")]; }
                 adentro.Children.Clear();
                 foreach (var c in cargado) adentro.Children.Add(c);
             }
@@ -2118,11 +2145,17 @@ public partial class Ventana
 
     void CartelClientes()
     {
-        faltanClientes = porCliente.Values.Count(f => !EsOculto(f) && f.Grupo is 0 or 1);
+        // Si a alguno le falta algo, se cuentan esos. Los que tienen todo y algo para mirar, solo cuando no le falta a nadie: sumados,
+        // «Faltan firmas de 3 clientes» con una sola falta mandaba a buscar las otras dos.
+        var conAlgo = porCliente.Values.Where(f => !EsOculto(f) && f.Grupo is 0 or 1).ToList();
+        faltanClientes = conAlgo.Count(f => !SoloParaMirar(f)) is > 0 and var faltan ? faltan : conAlgo.Count;
         // Arranca en 1 y rueda hasta los que faltan: empezar en 0 mostraría un «Todos OK» de mentira.
         Resorte.Animar((clientesCartel, "n"), faltanClientes, PintarCartelClientes, desde: Math.Min(1, faltanClientes), rigidez: 90);
         if (clientesCartel.Opacity < 0.99) Aparecer(clientesCartel, clientesCartelAltura, desdeY: 8);
     }
+
+    // En amarillo sin que se sepa de ninguna falta: están todos, o no se pudo leer.
+    static bool SoloParaMirar(FilaCliente f) => f.Revision is { Faltan: 0, Firmados: not null } or { Nomina: null };
 
     void PintarCartelClientes(double valor)
     {
@@ -2133,7 +2166,8 @@ public partial class Ventana
         var activos = porCliente.Values.Where(f => !EsOculto(f)).ToList();
         var rojo = activos.Any(f => f.Grupo == 0);
         // En amarillo sin que falte ninguna firma: lo único que tienen son recibos de otro mes entre los firmados.
-        var soloDeOtroMes = activos.Where(f => f.Grupo == 1).All(f => f.Revision is { Faltan: 0, Firmados: not null });
+        var soloDeOtroMes = activos.Where(f => f.Grupo == 1).All(SoloParaMirar);
+        var paraMirar = soloDeOtroMes && activos.Any(f => f.Grupo == 1 && f.Revision is { ParaMirar.Count: > 0 });
         var (texto, icono, color) = porCliente.Count == 0 ? ("No hay clientes con sueldos", Alerta, 0)
             // Si los ocultó todos la falta de carpeta, el mes todavía no empezó: eso es lo que dice el renglón de abajo.
             : activos.Count == 0 && porCliente.Values.Any(f => ocultos.Contains(f.Nombre)) ? ("Todos los clientes están ocultos", Raya, 3)
@@ -2141,6 +2175,7 @@ public partial class Ventana
             : activos.All(f => f.Grupo == 3) ? ($"Nada para revisar en {Clientes.NombreMes(mesElegido).ToLowerInvariant()}", Raya, 3)
             : faltanClientes == 0 && valor < 0.5 ? ("Todos OK", Tilde, 2)
             : rojo ? (k == 1 ? "Faltan recibos de 1 cliente" : $"Faltan recibos de {k} clientes", Alerta, 0)
+            : paraMirar ? (k == 1 ? "Hay algo para mirar en 1 cliente" : $"Hay algo para mirar en {k} clientes", Alerta, 1)
             : soloDeOtroMes ? (k == 1 ? "Hay recibos de otro mes en 1 cliente" : $"Hay recibos de otro mes en {k} clientes", Alerta, 1)
             : (k == 1 ? "Faltan firmas de 1 cliente" : $"Faltan firmas de {k} clientes", Lapiz, 1);
         clientesCartelTexto.Text = texto;
@@ -2309,7 +2344,7 @@ public partial class Ventana
                 _ = Task.Run(mem.Guardar);
             }
             catch (OperationCanceledException) { return; }
-            catch (Exception ex) { if (g == generacionClientes) EstadoClientes($"⚠ {f.Nombre}: {ex.Message}"); }
+            catch (Exception ex) { if (g == generacionClientes) EstadoClientes($"⚠ {f.Nombre}: {Recibos.Motivo(ex)}"); }
             finally
             {
                 if (leyendo == f) leyendo = null;
@@ -2411,7 +2446,7 @@ public partial class Ventana
         }
         catch (Exception ex)
         {
-            guardarTexto.Text = ex.Message;
+            guardarTexto.Text = Recibos.Motivo(ex);
             Luego(2600, () => { if (!guardando) guardarTexto.Text = TextoGuardar; });
             return;
         }
@@ -2481,7 +2516,15 @@ public partial class Ventana
             // lo que se acaba de guardar. Revisarlo es rápido: lo leído está en la memoria, y lo nuevo trae el
             // CUIL en las palabras clave.
             foreach (var p in g.Where(p => p.E.Accion != Accion.Lista)) await Uno(p, r);
-            var nueva = await Task.Run(() => Clientes.Revisar(fila.Ruta, r.Mes, r.Anio, ocr, lector, memoria!, _ => { }, CancellationToken.None, Huella));
+            Revision nueva;
+            try { nueva = await Task.Run(() => Clientes.Revisar(fila.Ruta, r.Mes, r.Anio, ocr, lector, memoria!, _ => { }, CancellationToken.None, Huella)); }
+            // Lo guardado, guardado está. Sin esto, un corte de la red justo acá podía cerrar la app con el guardado a medias.
+            catch (Exception ex)
+            {
+                fallas++;
+                EstadoClientes($"⚠ {fila.Nombre}: {Recibos.Motivo(ex)}");
+                continue;
+            }
             foreach (var p in g.Where(p => p.E.Accion == Accion.Lista)) await Uno(p, nueva);
             if (g0 == generacionClientes) ResolverCliente(fila, nueva);
         }
@@ -2500,7 +2543,7 @@ public partial class Ventana
                 fallas++;
                 Marcar(p.Marca, ok: false);
                 // En el renglón de un empleado, la nota de abajo puede estar vacía y escondida.
-                p.Texto.Text = p.Texto.Text.Length > 0 ? $"{p.Texto.Text} · no se pudo: {ex.Message}" : $"no se pudo: {ex.Message}";
+                p.Texto.Text = p.Texto.Text.Length > 0 ? $"{p.Texto.Text} · no se pudo: {Recibos.Motivo(ex)}" : $"no se pudo: {Recibos.Motivo(ex)}";
                 p.Texto.Visibility = Visibility.Visible;
                 p.Texto.SetResourceReference(TextBlock.ForegroundProperty, "SystemFillColorCriticalBrush");
             }

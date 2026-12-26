@@ -18,6 +18,9 @@ public record Documento(string Tipo, string? Cuit, int Mes, int Anio)
     public Art? Art { get; init; }
     /// <summary>La rectificativa del F931 (0, la original): otro papel del mismo período, que también se guarda.</summary>
     public int Secuencia { get; init; }
+    /// <summary>Lo que dice, sin espacios, fechas ni horas (la de impresión cambia cada vez que se baja): dos VEP del mismo mes por
+    /// otro importe son dos papeles. En la constancia de la ART no va: pedida otro día es la misma.</summary>
+    public string? Texto { get; init; }
 }
 
 /// <summary>De la constancia de alícuotas: la ART, su alícuota (variable, en %), si la SRT dice que no tiene ninguna («Sin»), y
@@ -63,6 +66,7 @@ public static class Documentos
         return new(tipo, Cuit(n), mes, anio)
         {
             Art = tipo == Alicuota ? DeLaConstancia(n) : tipo == F931 ? DelF931(n) : null,
+            Texto = tipo == Alicuota ? null : Regex.Replace(n, @"\d{1,2}/\d{1,2}/\d{4}|\d{1,2}:\d{2}(:\d{2})?|\s", ""),
             Secuencia = tipo == F931 && Regex.Match(n, @"RECT\. \(1/9\):? ?(\d)") is { Success: true } r ? int.Parse(r.Groups[1].Value) : 0,
         };
     }
@@ -73,8 +77,11 @@ public static class Documentos
         Regex.Match(n, @"\bART: ?(.+?) ALICUOTA") is { Success: true } a ? a.Groups[1].Value.Trim() : null,
         Regex.Match(n, @"VARIABLE: ?(\d+(?:[.,]\d+)?) ?%") is { Success: true } v ? decimal.Parse(v.Groups[1].Value.Replace(',', '.'), CultureInfo.InvariantCulture) : null,
         n.Contains("NO TIENE AFILIACION VIGENTE"),
-        Regex.Match(n, @"FECHA Y HORA DE SOLICITUD:? ?(\d{1,2})/(\d{1,2})/(20\d{2})") is { Success: true } f
-            ? new DateTime(int.Parse(f.Groups[3].Value), int.Parse(f.Groups[2].Value), int.Parse(f.Groups[1].Value)) : null);
+        Pedida(n));
+
+    // Solo una fecha que existe: un 19 leído donde iba el mes no puede frenar toda la carpeta.
+    static DateTime? Pedida(string n) => Regex.Match(n, @"FECHA Y HORA DE SOLICITUD:? ?(\d{1,2}/\d{1,2}/20\d{2})") is { Success: true } f
+        && DateTime.TryParseExact(f.Groups[1].Value, "d/M/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
 
     // «Remun. con ART 7.780.356,92224.152,08»: la remuneración y lo variable de la ART, pegados. La alícuota que usó es su cociente
     // (en noviembre de 2026, en los 168 F931 con constancia, igual a la de la constancia con tres decimales).
@@ -219,8 +226,7 @@ public static class Documentos
         // La constancia de la ART no trae período: se pide para presentar el F931 del mes anterior. En noviembre de 2026, la
         // pedida el 9 de diciembre estaba en la carpeta de noviembre, y la del 9 de noviembre en la de octubre.
         if (tipo == Alicuota)
-            return Regex.Match(n, @"FECHA Y HORA DE SOLICITUD:? ?\d{1,2}/(\d{1,2})/(20\d{2})") is { Success: true } s
-                ? Anterior(int.Parse(s.Groups[1].Value), int.Parse(s.Groups[2].Value)) : (0, 0);
+            return Pedida(n) is { } s ? Anterior(s.Month, s.Year) : (0, 0);
         // «Período: 2026-10» (el acuse y el VEP) o «Período: 2026 /10» (la obra social).
         if (Regex.Match(n, @"PERIODO:? ?(20\d{2}) ?[-/] ?(0?[1-9]|1[0-2])\b") is { Success: true } p)
             return (int.Parse(p.Groups[2].Value), int.Parse(p.Groups[1].Value));

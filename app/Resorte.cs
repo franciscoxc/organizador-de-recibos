@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 // Todo lo que se mueve va con resortes: ni la posición ni la velocidad saltan, y si el destino cambia a
 // mitad de camino (otro clic, otro PDF) sigue desde donde está con la velocidad que traía. Las
 // animaciones de WPF no sirven para eso: al cambiarles el destino arrancan de cero la velocidad.
@@ -12,7 +14,13 @@ static partial class Resorte
         public Action? AlLlegar;
     }
 
-    static readonly Dictionary<object, Estado> estados = [];
+    // Por elemento, sin retenerlo: cuando la ventana lo descarta, su estado se va con él. En un diccionario común cada renglón y
+    // cada vista previa que se mostró quedaba en la memoria hasta cerrar la app.
+    static readonly ConditionalWeakTable<object, Dictionary<object, Estado>> estados = [];
+    // La clave es el elemento solo, o (elemento, «qué se le mueve»).
+    static object De(object clave) => clave is ITuple { Length: 2 } t ? t[0]! : clave;
+    static object Que(object clave) => clave is ITuple { Length: 2 } t ? t[1]! : "";
+    static Estado? Buscar(object clave) => estados.TryGetValue(De(clave), out var suyos) ? suyos.GetValueOrDefault(Que(clave)) : null;
     static readonly HashSet<object> activos = [];
 
     /// <param name="clave">Lo que se anima; con la misma clave, un destino nuevo sigue desde donde está.</param>
@@ -21,7 +29,7 @@ static partial class Resorte
     public static void Animar(object clave, double destino, Action<double> aplicar, double? desde = null,
         double velocidad = 0, double rigidez = 300, double rebote = 0, Action? alLlegar = null)
     {
-        if (!estados.TryGetValue(clave, out var e)) estados[clave] = e = new Estado { X = desde ?? destino };
+        if (Buscar(clave) is not { } e) estados.GetValue(De(clave), _ => [])[Que(clave)] = e = new Estado { X = desde ?? destino };
         else if (desde is double d) (e.X, e.V) = (d, 0);
         e.Aplicar = aplicar;
         e.Destino = destino;
@@ -37,11 +45,11 @@ static partial class Resorte
     // Arranca el reloj, si está parado. Lo pone Resorte.Reloj.cs; en las pruebas no hay.
     static partial void Enganchar();
 
-    // Para lo que se descarta (un recibo que ya llegó): sin esto su estado quedaría guardado para siempre.
+    // Para lo que se descarta (un recibo que ya llegó): deja de moverse en el acto.
     public static void Olvidar(object clave)
     {
         activos.Remove(clave);
-        estados.Remove(clave);
+        if (estados.TryGetValue(De(clave), out var suyos)) suyos.Remove(Que(clave));
     }
 
     /// <summary>Mueve dt segundos todo lo que se está moviendo.</summary>
@@ -52,7 +60,7 @@ static partial class Resorte
             // ponytail-keep: se saltea lo que ya no está. El alLlegar de una animación puede olvidar otras (el mes que se
             // va, las burbujas): si una de esas seguía en esta copia de la lista, buscarla tiraba KeyNotFoundException
             // en medio del dibujo y la app se cerraba sola (cambiando de mes mientras se revisaba, el 19/11/2026).
-            if (!activos.Contains(clave) || !estados.TryGetValue(clave, out var e)) continue;
+            if (!activos.Contains(clave) || Buscar(clave) is not { } e) continue;
             // Pasos chicos: con un resorte rígido, integrar un cuadro entero de golpe lo vuelve inestable.
             for (var resto = dt; resto > 0; resto -= 1 / 480.0)
             {

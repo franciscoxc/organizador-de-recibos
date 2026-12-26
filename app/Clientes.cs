@@ -36,9 +36,12 @@ public enum Firma { Falta, Firmado, PorNombre, ConIniciales, EnBajas }
 
 // Baja: si se fue en el mes, la fecha de cese («01/10/2026»), o vacío si se sabe que se fue pero no cuándo. Su recibo
 // del mes es la liquidación final, que también tiene que volver firmada. Alta: la fecha de inicio de la constancia de su
-// alta, si está en la carpeta del mes.
-public record Renglon(Empleado Empleado, Firma Firma, List<Hallazgo> Firmado, List<Hallazgo> SinFirmar, string? Baja = null, string? Alta = null)
+// alta, si está en la carpeta del mes. Sac: el del aguinaldo, que es otro recibo del mismo mes, con su firma, su archivo y su
+// hoja del consolidado; quien lo tiene lleva los dos renglones.
+public record Renglon(Empleado Empleado, Firma Firma, List<Hallazgo> Firmado, List<Hallazgo> SinFirmar, string? Baja = null, string? Alta = null, bool Sac = false)
 {
+    public string Clave => Empleado.Cuil + (Sac ? " SAC" : "");
+    public string Titulo => Nombre + (Sac ? " · aguinaldo" : "");
     // Como lo escribe su recibo, «APELLIDO NOMBRE»: la nómina de AFIP a veces pone el nombre primero, y no
     // siempre igual dentro del mismo PDF. Sin recibo con texto, el de la nómina.
     public string Nombre => Recibos.SinComa(SinFirmar.Select(h => h.Lectura.Nombre).FirstOrDefault(n => !string.IsNullOrWhiteSpace(n)) ?? Empleado.Nombre);
@@ -63,6 +66,8 @@ public record Revision(string Cliente, int Mes, int Anio, string? CarpetaMes, No
     /// <summary>Las altas, bajas y modificaciones firmadas que llegaron entre los firmados: cada una va aparte, con su
     /// nombre, a la carpeta de las altas y bajas de su mes.</summary>
     public List<ASuMes> Constancias { get; init; } = [];
+    /// <summary>Lo que hay que mirar aunque no falte nadie: con algo acá, el mes no se da por bueno.</summary>
+    public List<string> ParaMirar { get; init; } = [];
 }
 
 // Un recibo de otro mes entre los firmados del que se revisa (dice «PERIODO DE PAGO 09/2026» en la carpeta de octubre).
@@ -71,7 +76,8 @@ public record Revision(string Cliente, int Mes, int Anio, string? CarpetaMes, No
 // un escaneo (el del escáner, que a veces lee mal) y todavía no lo leyó la app. EnSuCarpeta: ya está en los firmados de
 // su mes, con su nombre. Entero: todas las hojas de su archivo son de otro mes, así que el archivo entero está mal
 // ubicado y se puede apartar (ver Planear).
-public record DeOtroMes(Hallazgo Hoja, int Mes, int Anio, List<string> Cuils, bool PorConfirmar = false, bool EnSuCarpeta = false, bool Entero = false);
+// Sac: es del aguinaldo de ese mes.
+public record DeOtroMes(Hallazgo Hoja, int Mes, int Anio, List<string> Cuils, bool PorConfirmar = false, bool EnSuCarpeta = false, bool Entero = false, bool Sac = false);
 
 // Lo que se puede llevar a su mes: las hojas de otro mes de un empleado, y el PDF que se arma con ellas, derechas y con
 // contraste como los corregidos. Archivo: su nombre («PEREZ JUAN 09 2026.pdf»). Carpeta: los firmados de ese mes, los que
@@ -81,6 +87,7 @@ public record ASuMes(Empleado Empleado, int Mes, int Anio, string Archivo, strin
     string? Constancia = null)
 {
     public string? Ruta => Carpeta is null ? null : Path.Combine(Carpeta, Archivo);
+    public bool Sac { get; init; }
 }
 
 // Acomodar: un original pasa aparte, sin borrarse, una vez guardados sus recibos donde van: el de la carpeta de descargas,
@@ -92,7 +99,8 @@ public enum Accion { Carpeta, Corregido, Iniciales, Consolidado, Lista, ASuMes, 
 // Lo que se puede hacer con un archivo mal ubicado de los firmados (ver Clientes.QueHacer).
 public enum ConMalUbicado { Nada, Llevar, Quitar }
 
-public record Escritura(Accion Accion, string Ruta, Empleado? Empleado, List<Hallazgo> Hojas);
+// Clave: la del renglón del cliente, si es de uno.
+public record Escritura(Accion Accion, string Ruta, Empleado? Empleado, List<Hallazgo> Hojas, string? Clave = null);
 
 // Lo leído de cada archivo, por ruta, tamaño y fecha: la segunda revisión lee solo lo nuevo. El OCR de una
 // foto tarda un segundo y la carpeta de los clientes suele venir por la red.
@@ -236,11 +244,23 @@ public static class Clientes
         return n.Contains("RECIBO") && n.Contains("FIRMAD");
     }
 
-    static string[] Subcarpetas(string carpeta)
+    static string[] Subcarpetas(string carpeta) => Leer(carpeta, () => Directory.GetDirectories(carpeta), []);
+
+    // Lo que la última vez no se pudo recorrer, con el motivo. Sin permiso o desconectada, una carpeta sigue como si estuviera vacía,
+    // pero queda anotada: sin esto, al cliente se lo escondía y el cartel decía «Todos OK».
+    static readonly ConcurrentDictionary<string, string> SinLeer = new(StringComparer.OrdinalIgnoreCase);
+
+    static T Leer<T>(string que, Func<T> leer, T vacio)
     {
-        try { return Directory.GetDirectories(carpeta); }
-        catch { return []; } // sin permiso o desconectada: como si estuviera vacía
+        try { var leido = leer(); SinLeer.TryRemove(que, out _); return leido; }
+        catch (DirectoryNotFoundException) { SinLeer.TryRemove(que, out _); return vacio; } // no está: vacía de verdad
+        catch (Exception e) { SinLeer[que] = Recibos.Motivo(e); return vacio; }
     }
+
+    /// <summary>Lo que no se pudo leer de un cliente, para no confundirlo con lo que no tiene. Vacío si se leyó todo.</summary>
+    public static List<string> NoLeido(string cliente) => SinLeer
+        .Where(x => $"{x.Key}{Path.DirectorySeparatorChar}".StartsWith($"{cliente}{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase))
+        .Take(1).Select(x => $"no lo pude leer: {x.Value}").ToList();
 
     static bool Contiene(string carpeta, string palabra) => Normal(Path.GetFileName(carpeta)).Contains(palabra);
 
@@ -314,12 +334,9 @@ public static class Clientes
     internal static List<FileInfo> Archivos(string carpeta)
     {
         var aparte = $"{Path.DirectorySeparatorChar}{MalUbicados}{Path.DirectorySeparatorChar}";
-        try
-        {
-            return new DirectoryInfo(carpeta).EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
-                .Where(f => !f.FullName.Contains(aparte, StringComparison.OrdinalIgnoreCase)).ToList();
-        }
-        catch { return []; }
+        return Leer(Path.Combine(carpeta, "*"), () => new DirectoryInfo(carpeta)
+            .EnumerateFiles("*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true })
+            .Where(f => !f.FullName.Contains(aparte, StringComparison.OrdinalIgnoreCase)).ToList(), []);
     }
 
     // Palabras de tres letras o más: «DE» y «LA» no distinguen a nadie.
@@ -462,6 +479,8 @@ public static class Clientes
         return meses.Count == 0 || meses.Contains(mes) ? null : meses.GroupBy(m => m).MaxBy(g => g.Count())!.Key;
     }
 
+    const string EsLaDe = "es la nómina de";
+
     /// <summary>La nómina de un mes, donde la deja el estudio: en la carpeta del mes o en cualquiera de las que tiene adentro
     /// (suele estar en «SUSS Y SIND»), menos en la de los firmados. Puede venir partida en varios PDF («NOMINA 1 07 2026»,
     /// «NOMINA 2 07 2026»): se juntan. La usan la revisión de los clientes y Separar. «archivos»: los de la carpeta, si ya
@@ -497,7 +516,7 @@ public static class Clientes
                 if (leida.Nomina is not { } n) continue;
                 if (n.Mes != mes || n.Anio != anio.ToString())
                 {
-                    avisos.Add($"{f.Name} es la nómina de {n.Mes:00}/{n.Anio}");
+                    avisos.Add($"{f.Name} {EsLaDe} {n.Mes:00}/{n.Anio}");
                     continue;
                 }
                 var junta = nomina ??= new Nomina(f.FullName, mes, n.Anio, [], n.Cuit);
@@ -505,7 +524,7 @@ public static class Clientes
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                avisos.Add($"{f.Name}: {e.Message}");
+                avisos.Add($"{f.Name}: {Recibos.Motivo(e)}");
             }
         }
         return (nomina, avisos);
@@ -566,13 +585,13 @@ public static class Clientes
         catch { } // es un atajo: sin el archivo, la próxima vez se leen de nuevo
     }
 
-    /// <summary>Cómo escriben a cada uno, por CUIL, los recibos sin firmar del mes, los que arma el estudio con texto: el
+    /// <summary>Los recibos sin firmar del mes de cada uno, por CUIL: los que arma el estudio, con texto. Dicen cómo escriben su
     /// «APELLIDO NOMBRE» y el empleador, como en Renglon.Nombre. La nómina de AFIP a veces pone el nombre primero: Separar
     /// nombra así lo que encontró con ella.</summary>
-    public static Dictionary<string, Hoja> RecibosSinFirmar(string carpetaMes, IReadOnlyList<Empleado> nomina)
+    public static Dictionary<string, List<Hallazgo>> RecibosSinFirmar(string carpetaMes, IReadOnlyList<Empleado> nomina)
     {
         var firmados = Subcarpetas(carpetaMes).Where(EsDeFirmados).ToList();
-        var recibos = new Dictionary<string, Hoja>();
+        var recibos = new Dictionary<string, List<Hallazgo>>();
         foreach (var f in Archivos(carpetaMes).Where(f => EsPdf(f) && !EsNomina(f) && !Dentro(firmados, f)))
             try
             {
@@ -581,7 +600,11 @@ public static class Clientes
                 {
                     var texto = string.Join(" ", p.GetWords().Select(w => w.Text));
                     if (Recibo(p, texto) is { } h)
-                        foreach (var c in DeLaNomina(texto, nomina.Select(e => e.Cuil))) recibos.TryAdd(c, h);
+                        foreach (var c in DeLaNomina(texto, nomina.Select(e => e.Cuil)))
+                        {
+                            recibos.TryAdd(c, []);
+                            recibos[c].Add(new(f.FullName, p.Number, new(texto, Nombre: h.Nombre, Empleador: h.Empleador)));
+                        }
                 }
             }
             catch { } // un PDF dañado o ajeno no frena: queda el nombre de la nómina
@@ -740,7 +763,7 @@ public static class Clientes
         var nombre = Path.GetFileName(cliente);
         var avisos = new List<string>();
         var carpetaMes = CarpetaDelMes(cliente, mes, anio);
-        if (carpetaMes is null) return new(nombre, mes, anio, null, null, null, [], [], avisos);
+        if (carpetaMes is null) return new(nombre, mes, anio, null, null, null, [], [], avisos) { ParaMirar = NoLeido(cliente) };
 
         var archivos = Archivos(carpetaMes);
         var firmados = Subcarpetas(carpetaMes).Where(EsDeFirmados).ToList();
@@ -750,7 +773,9 @@ public static class Clientes
 
         var (nomina, deLaNomina) = await NominaDelMes(carpetaMes, mes, anio, ocr, m => avisar($"{nombre}: {m}"), corte, archivos);
         avisos.AddRange(deLaNomina);
-        if (nomina is null) return new(nombre, mes, anio, carpetaMes, null, destino, [], [], avisos);
+        // La de otro mes que quedó en la carpeta no es una falla: se avisa en el panel, como siempre.
+        var paraMirar = deLaNomina.Where(a => !a.Contains(EsLaDe)).Select(a => $"nómina: {a}").ToList();
+        if (nomina is null) return new(nombre, mes, anio, carpetaMes, null, destino, [], [], avisos) { ParaMirar = [.. NoLeido(cliente), .. paraMirar] };
 
         var empleados = nomina.Empleados;
         var porCuil = empleados.ToDictionary(e => e.Cuil);
@@ -776,7 +801,7 @@ public static class Clientes
         // nadie: el 17/12/2026, con los tres PDF de un cliente copiados tal cual a los firmados, la app daba a todos por
         // firmados y el consolidado salía con los recibos sin firmar. Se comparan solo los del mismo tamaño.
         var afuera = archivos.Where(f => EsPdf(f) && !EnFirmados(f)).ToLookup(f => f.Length);
-        var copias = archivos.Where(f => EsPdf(f) && EnFirmados(f) && afuera[f.Length].Any(o => Descargas.Suma(o) == Descargas.Suma(f))).ToList();
+        var copias = archivos.Where(f => EsPdf(f) && EnFirmados(f) && afuera[f.Length].Any(o => Descargas.Mismo(o, f))).ToList();
         avisos.AddRange(copias.Select(f => $"{f.Name}: es una copia del recibo sin firmar, no cuenta como firmado"));
         var lista = archivos.Where(f => (!EsNomina(f) || EnFirmados(f)) && !copias.Contains(f)).ToList();
         var leidos = new Memoria.Entrada?[lista.Count];
@@ -789,7 +814,7 @@ public static class Clientes
                     leidos[i] = await Leer(lista[i], EnFirmados(lista[i]), leer, memoria, Buscado, m => avisar($"{nombre}: {m}"), corte,
                         unaVez, () => Interlocked.Increment(ref porLeer), t => AlcanzaLaLiviana(t, porCuil.Keys, nomina.Cuit, mes));
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException) { errores[i] = $"{lista[i].Name}: {ex.Message}"; }
+                catch (Exception ex) when (ex is not OperationCanceledException) { errores[i] = $"{lista[i].Name}: {Recibos.Motivo(ex)}"; }
             });
         avisos.AddRange(errores.OfType<string>());
         if (huella is not null) await CompletarHuellas(lista, leidos, memoria, huella, corte);
@@ -827,6 +852,12 @@ public static class Clientes
                     // los CUIL, pero no el espacio para la firma.
                     if (Normal(h.Lectura.Texto).Contains("FIRMA DEL EMPLEADO"))
                         foreach (var c in cuils) sinFirmar[c].Add(h);
+                    continue;
+                }
+                // Entre los firmados también llegan papeles que nombran a la gente y no son su recibo firmado, como en Descargas.
+                if (NoEsElFirmado(e.Claves, h.Lectura.Texto, cuils.Count) is { } que)
+                {
+                    paraMirar.Add($"{f.Name}{(e.Hojas.Count > 1 ? $", hoja {i + 1}" : "")}: {que}, no cuenta como firmado");
                     continue;
                 }
                 // Un recibo de otro mes no es el firmado de nadie, y se avisa: en octubre de 2026 un cliente mandó cinco de
@@ -874,16 +905,19 @@ public static class Clientes
                 bajas[cuil] = Regex.Match(archivo, @"\b(\d{2})[ ./-](\d{2})[ ./-](\d{4})\b") is { Success: true } m
                     ? $"{m.Groups[1]}/{m.Groups[2]}/{m.Groups[3]}" : "";
 
-        var renglones = empleados.Select(x =>
+        // Un renglón por empleado y otro por cada aguinaldo sin firmar del mes: juntos, con uno firmado el otro no se reclamaba.
+        var renglones = empleados.SelectMany(x => sinFirmar[x.Cuil].Any(h => EsSac(h) == true) ? new[] { false, true } : [false], (x, sac) =>
         {
-            var hs = firmado[x.Cuil];
+            var hs = firmado[x.Cuil].Where(h => DelSac(h, sinFirmar[x.Cuil]) == sac).ToList();
             var firma = hs.Count == 0 ? Firma.Falta
                 : hs.All(deLaApp.Contains) ? Firma.ConIniciales
                 // Lo que estampó el estudio no dice si firmó: si lo demás es todo por el nombre, sigue para revisar. Con
                 // la copia con iniciales al lado, una foto encontrada solo por el nombre pasaba por firmada.
                 : hs.Where(h => !deLaApp.Contains(h)).All(h => porNombre.Contains((h, x.Cuil))) ? Firma.PorNombre
                 : Firma.Firmado;
-            return new Renglon(x, firma, hs, sinFirmar[x.Cuil], bajas.GetValueOrDefault(x.Cuil), altas.GetValueOrDefault(x.Cuil));
+            var paraFirmar = sinFirmar[x.Cuil].Where(h => EsSac(h) == true == sac).ToList();
+            return sac ? new Renglon(x, firma, hs, paraFirmar, Sac: true)
+                : new Renglon(x, firma, hs, paraFirmar, bajas.GetValueOrDefault(x.Cuil), altas.GetValueOrDefault(x.Cuil));
         }).ToList();
         // La liquidación final firmada que el estudio guardó con las bajas («BAJAS FIRMADAS\LIQ FINAL 01 11 2026 PEREZ.pdf»):
         // escaneada no tiene texto, así que se reconoce por el nombre del archivo, como la sin firmar: es de quien se fue en el
@@ -905,7 +939,22 @@ public static class Clientes
                 .Where(t => t.Cuantas > 0).OrderByDescending(t => t.Cuantas).ToList();
             if (quienes.Count == 1 || quienes.Count > 1 && quienes[0].Cuantas > quienes[1].Cuantas) enBajas.Add(quienes[0].x.Empleado.Cuil);
         }
-        renglones = [.. renglones.Select(x => x.Firma == Firma.Falta && enBajas.Contains(x.Empleado.Cuil) ? x with { Firma = Firma.EnBajas } : x)];
+        renglones = [.. renglones.Select(x => x.Firma == Firma.Falta && !x.Sac && enBajas.Contains(x.Empleado.Cuil) ? x with { Firma = Firma.EnBajas } : x)];
+        var r = new Revision(nombre, mes, anio, carpetaMes, nomina, destino, renglones, ilegibles, avisos);
+        // Un mismo recibo puede tener dos hojas, y alguno dos recibos distintos (dos locales): con una sola firmada no está todo.
+        if (destino is not null)
+            foreach (var x in renglones.Where(x => x.Firma is Firma.Firmado or Firma.PorNombre))
+            {
+                var (propio, consolidado) = (Archivo(destino, x, r), Consolidado(destino, r));
+                var suyas = x.Firmado.Count(h => h.Ruta.Equals(propio, StringComparison.OrdinalIgnoreCase));
+                var llegaron = x.Firmado.Where(h => !deLaApp.Contains(h) && !h.Ruta.Equals(propio, StringComparison.OrdinalIgnoreCase)
+                    && !h.Ruta.Equals(consolidado, StringComparison.OrdinalIgnoreCase)).DistinctBy(h => h.Lectura.Huella ?? $"{h.Ruta}|{h.Hoja}").Count();
+                var paraFirmar = HojasParaFirmar(x);
+                if (Math.Max(suyas, llegaron) is > 0 and var vinieron && vinieron < paraFirmar)
+                    paraMirar.Add($"{x.Titulo}: tiene {paraFirmar} hojas para firmar y {(vinieron == 1 ? "llegó 1 firmada" : $"llegaron {vinieron} firmadas")}");
+                else if (suyas > 0 && suyas < Math.Min(paraFirmar, llegaron))
+                    paraMirar.Add($"{x.Titulo}: llegó otra hoja después de guardar su recibo, y falta sumarla a su PDF y al consolidado");
+            }
         var (otros, llevar) = await DeOtrosMeses(cliente, mes, anio, ajenos, empleados, renglones, empleador, ocr, corte);
         var constancias = await Firmadas(cliente, mes, anio, carpetaMes, firmadas, renglones, empleador, archivos.Where(f => !EnFirmados(f)).ToList(), avisos,
             (f, falta) =>
@@ -917,8 +966,7 @@ public static class Clientes
                 if (memoria.Buscar(f) is { } vista && vista.Hojas.Any(l => l.Texto.Length == 0 && !l.Ocr)) memoria.Olvidar(f);
                 return Leer(f, true, leer, memoria, Buscado, m => avisar($"{nombre}: {m}"), corte, unaVez, () => { falta(); Interlocked.Increment(ref porLeer); });
             });
-        return new(nombre, mes, anio, carpetaMes, nomina, destino, renglones, ilegibles, avisos)
-            { PorLeer = porLeer, OtrosMeses = otros, ALlevar = llevar, Constancias = constancias };
+        return r with { PorLeer = porLeer, OtrosMeses = otros, ALlevar = llevar, Constancias = constancias, ParaMirar = paraMirar };
     }
 
     // Las altas, bajas y modificaciones firmadas que llegaron entre los firmados, de a una por empleado, tipo y fecha: van a
@@ -954,7 +1002,7 @@ public static class Clientes
             return guardadas[carpeta] = sinLeer ? null : halladas;
         }
 
-        var empleados = renglones.Select(x => x.Empleado).ToList();
+        var empleados = renglones.Where(x => !x.Sac).Select(x => x.Empleado).ToList();
         var deQuien = new List<(Hallazgo Hoja, Renglon Renglon, bool PorNombre, string Tipo, string? Fecha)>();
         foreach (var (h, cuils, f) in firmadas)
         {
@@ -983,7 +1031,7 @@ public static class Clientes
             // ponytail-keep: alguno, no todos. El 17/12/2026, en un cliente real, dos bajas firmadas llegaron como foto y
             // también como hoja de un PDF; el estudio había copiado las fotos a «ALTAS Y BAJAS FIRMADAS», y pidiendo que
             // estuvieran todos, la app las guardaba otra vez.
-            bool Copiada(string ruta) => new FileInfo(ruta) is var o && afuera.Any(a => a.Length == o.Length && Descargas.Suma(a) == Descargas.Suma(o));
+            bool Copiada(string ruta) => new FileInfo(ruta) is var o && afuera.Any(a => Descargas.Mismo(a, o));
             var ya = File.Exists(Path.Combine(carpeta, archivo)) || g.Select(d => d.Hoja.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).Any(Copiada);
             // Si no, se mira lo que ya hay en esa carpeta: en otro cliente real, entre los firmados quedaban solo las hojas de
             // un PDF, con otros bytes que las fotos que el estudio había guardado ahí. La misma persona, el mismo tipo y la
@@ -1059,6 +1107,36 @@ public static class Clientes
         return hay.FirstOrDefault(c => Contiene(c, Meses[mes - 1])) ?? hay.FirstOrDefault() ?? Path.Combine(carpetaMes, $"RECIBOS FIRMADOS {Meses[mes - 1]}");
     }
 
+    // Qué es una hoja de los firmados que nombra a alguien y no es su recibo firmado; null si puede serlo. Un escaneo trae a
+    // lo sumo dos recibos por hoja: con más es un listado.
+    static string? NoEsElFirmado(string claves, string texto, int cuantos) =>
+        claves.Contains("sin firmar") || Regex.IsMatch(texto, @"SIN FIRMAR (CUIL|POR NOMBRE) \d{2}-") ? "es el recibo sin firmar que separó la app"
+        : cuantos >= 3 ? "nombra a tres empleados o más"
+        : Descargas.EsNomina(texto) ? "es una nómina"
+        : Regex.IsMatch(Normal(texto), "DOCUMENTO NACIONAL DE IDENTIDAD|REGISTRO NACIONAL DE LAS PERSONAS|CERTIFICADO MEDICO") ? "es un DNI o un certificado"
+        : null;
+
+    // Si una hoja es del aguinaldo, por lo que dice o por el nombre de su archivo; null si no se sabe.
+    static bool? EsSac(Hallazgo h) => Recibos.EsAguinaldo($"{Path.GetFileNameWithoutExtension(h.Ruta)} {h.Lectura.Texto}");
+
+    /// <summary>Si una hoja firmada es la del aguinaldo de alguien que tiene uno sin firmar en el mes. Cuando no se lee, lo dicen los
+    /// importes: es la del recibo sin firmar del que más repite y, si no repite ninguno, la del sueldo (así quedan también las
+    /// hojas que guarda la app: las del aguinaldo dicen «SAC» en su nombre o en su texto invisible).</summary>
+    // shortcut: una foto con los dos recibos juntos cuenta solo como el sueldo; si pasa seguido, que cuente para los dos renglones.
+    internal static bool DelSac(Hallazgo h, IReadOnlyList<Hallazgo> sinFirmar)
+    {
+        if (!sinFirmar.Any(s => EsSac(s) == true)) return false;
+        if (EsSac(h) is { } seLee) return seLee;
+        var leidas = Cifras(h);
+        double Repite(bool sac) => sinFirmar.Where(s => EsSac(s) == true == sac).Select(Cifras).Where(c => c.Count > 0)
+            .Select(c => (double)c.Count(leidas.Contains) / c.Count).DefaultIfEmpty().Max();
+        return Repite(true) > Repite(false);
+    }
+
+    // Los importes sin sus puntos ni su coma, que en las fotos se leen cambiados.
+    static HashSet<string> Cifras(Hallazgo h) => Regex.Matches(h.Lectura.Texto, @"(?<!\d)\d{1,3}(?:[.,' ]?\d{3})*[.,]\d{2}(?!\d)")
+        .Select(m => Regex.Replace(m.Value, @"\D", "")).Where(c => c.Length > 4).ToHashSet();
+
     // De quién es cada recibo de otro mes y adónde iría: los firmados de su mes, con el nombre que les pone la revisión de
     // ese mes (el de sus recibos sin firmar). La nómina de su mes encuentra también al que ya no está en la de este.
     static async Task<(List<DeOtroMes>, List<ASuMes>)> DeOtrosMeses(string cliente, int mes, int anio,
@@ -1081,10 +1159,11 @@ public static class Clientes
                 catch (Exception e) when (e is not OperationCanceledException) { } // sin su nómina, con la de este mes
             var quienes = suNomina?.Empleados ?? empleados;
             var sinFirmar = suNomina is null ? [] : RecibosSinFirmar(suCarpeta!, quienes);
-            string Nombre(Empleado x) => Recibos.SinComa(sinFirmar.GetValueOrDefault(x.Cuil)?.Nombre
+            string Nombre(Empleado x) => Recibos.SinComa(sinFirmar.GetValueOrDefault(x.Cuil)?[0].Lectura.Nombre
                 ?? renglones.FirstOrDefault(y => y.Empleado.Cuil == x.Cuil)?.Nombre ?? x.Nombre);
             var firmados = suCarpeta is null ? null : FirmadosDelMes(suCarpeta, suMes);
-            var hojas = new Dictionary<string, (Empleado Empleado, List<Hallazgo> Hojas, bool PorNombre)>();
+            bool Sac(Hallazgo h, string cuil) => DelSac(h, sinFirmar.GetValueOrDefault(cuil) ?? []);
+            var hojas = new Dictionary<(string Cuil, bool Sac), (Empleado Empleado, List<Hallazgo> Hojas, bool PorNombre)>();
             var paginas = new List<(Hallazgo Hoja, List<string> Cuils, bool PorConfirmar)>();
             foreach (var a in delMes)
             {
@@ -1095,22 +1174,29 @@ public static class Clientes
                 if (a.PorConfirmar) continue;
                 foreach (var x in quienes.Where(q => porCuil.Contains(q.Cuil) || porSuNombre.Contains(q)))
                 {
-                    var (_, suyas, porNombre) = hojas.GetValueOrDefault(x.Cuil, (x, new List<Hallazgo>(), false));
+                    var clave = (x.Cuil, Sac(a.Hoja, x.Cuil));
+                    var (_, suyas, porNombre) = hojas.GetValueOrDefault(clave, (x, new List<Hallazgo>(), false));
                     suyas.Add(a.Hoja);
-                    hojas[x.Cuil] = (x, suyas, porNombre || !porCuil.Contains(x.Cuil));
+                    hojas[clave] = (x, suyas, porNombre || !porCuil.Contains(x.Cuil));
                 }
             }
-            foreach (var (x, suyas, porNombre) in hojas.Values.OrderBy(t => Nombre(t.Empleado)))
+            foreach (var ((_, sac), (x, suyas, porNombre)) in hojas.OrderBy(t => Nombre(t.Value.Empleado)))
             {
-                var archivo = Recibos.NombreArchivo(Nombre(x), suMes, suAnio.ToString());
+                var archivo = Recibos.NombreArchivo(ConSuCuil(Nombre(x), x.Cuil, quienes.Select(Nombre), sac), suMes, suAnio.ToString());
+                // La copia con las iniciales del estudio no es el firmado: si en su mes está solo ella, el de verdad va al lado.
+                var yaEsta = firmados is not null && Directory.Exists(firmados)
+                    && Directory.GetFiles(firmados, Path.GetFileNameWithoutExtension(archivo) + "*.pdf").Any(f => !LlevaIniciales(f));
+                if (!yaEsta && firmados is not null) archivo = Path.GetFileName(Descargas.Libre(Path.Combine(firmados, archivo)));
                 // La misma imagen repetida va una sola vez, como en los corregidos (y con el mismo límite: ver Planear).
-                llevar.Add(new(x, suMes, suAnio, archivo, firmados, suyas.DistinctBy(h => h.Lectura.Huella ?? $"{h.Ruta}|{h.Hoja}").ToList(), porNombre,
-                    firmados is not null && File.Exists(Path.Combine(firmados, archivo))));
+                llevar.Add(new(x, suMes, suAnio, archivo, firmados, suyas.DistinctBy(h => h.Lectura.Huella ?? $"{h.Ruta}|{h.Hoja}").ToList(), porNombre, yaEsta) { Sac = sac });
             }
             foreach (var (h, cuils, porConfirmar) in paginas)
+            {
+                var sac = cuils.Any(c => Sac(h, c));
                 otros.Add(new(h, suMes, suAnio, cuils, porConfirmar,
-                    EnSuCarpeta: !porConfirmar && cuils.Count > 0 && cuils.All(c => llevar.Any(l => l.Empleado.Cuil == c && l.Mes == suMes && l.EnSuCarpeta)),
-                    Entero: enteros.Contains(h.Ruta)));
+                    EnSuCarpeta: !porConfirmar && cuils.Count > 0 && cuils.All(c => llevar.Any(l => l.Empleado.Cuil == c && l.Mes == suMes && l.Sac == sac && l.EnSuCarpeta)),
+                    Entero: enteros.Contains(h.Ruta), Sac: sac));
+            }
         }
         return (otros, llevar);
     }
@@ -1178,6 +1264,8 @@ public static class Clientes
                 {
                     avisar(Path.GetFileName(h.Ruta));
                     try { l = await ConTurno(() => aFondo(h.Ruta, h.Hoja, t => DeLaNomina(t, buscados).Count > 0), corte); }
+                    // Una falla del momento (la red, la memoria) no dice nada de la hoja: en la próxima revisión se prueba de nuevo.
+                    catch (Exception e) when (e is IOException or OutOfMemoryException) { return; }
                     // Una hoja que no se pudo leer queda como estaba, marcada para no volver a intentar.
                     catch (Exception e) when (e is not OperationCanceledException) { }
                 }
@@ -1193,7 +1281,39 @@ public static class Clientes
             });
     }
 
-    static string Archivo(string carpeta, Renglon x, Revision r) => Path.Combine(carpeta, Recibos.NombreArchivo(x.Nombre, r.Mes, r.Anio.ToString()));
+    static string Archivo(string carpeta, Renglon x, Revision r) => Path.Combine(carpeta,
+        Recibos.NombreArchivo(ConSuCuil(x.Nombre, x.Empleado.Cuil, r.Renglones.Where(y => !y.Sac).Select(y => y.Nombre), x.Sac), r.Mes, r.Anio.ToString()));
+
+    // Con un tocayo en la nómina (un padre y su hijo), el archivo lleva además el CUIL, como en Separar. El del aguinaldo lleva
+    // «SAC», como lo nombra el estudio en los suyos.
+    internal static string ConSuCuil(string nombre, string cuil, IEnumerable<string> todos, bool sac) =>
+        (todos.Count(n => n == nombre) > 1 ? $"{nombre} {cuil}" : nombre) + (sac ? " SAC" : "");
+
+    // Las hojas distintas que hay para firmar, por sus importes: la misma puede estar en el PDF de todos juntos, en el suelto y en la
+    // copia con iniciales. La de un recibo corregido repite casi todos los del anterior y cuenta como la misma: en noviembre de 2026,
+    // 71 de 76, y las de los que tenían dos recibos, menos de un tercio. Sin importes (un escaneo) no se sabe, y no cuenta.
+    static List<Hallazgo> Distintas(IEnumerable<Hallazgo> sinFirmar)
+    {
+        var vistas = new List<HashSet<string>>();
+        return sinFirmar.Where(h =>
+        {
+            var suyos = Recibos.Importes(h.Lectura.Texto);
+            if (suyos.Count == 0 || vistas.Any(v => v.Count(suyos.Contains) * 2 > Math.Min(v.Count, suyos.Count))) return false;
+            vistas.Add(suyos);
+            return true;
+        }).ToList();
+    }
+    static int HojasParaFirmar(Renglon x) => Math.Max(1, Distintas(x.SinFirmar).Count);
+
+    static bool LlevaIniciales(string ruta)
+    {
+        try
+        {
+            using var d = PdfDocument.Open(ruta);
+            return d.Information.Keywords?.Contains("iniciales") == true;
+        }
+        catch { return false; } // no se sabe: cuenta como el firmado, que es lo que no pisa nada
+    }
 
     static string RutaLista(string firmados, Revision r) => Path.Combine(firmados, $"FALTAN RECIBOS FIRMADOS {r.Mes:00} {r.Anio}.txt");
 
@@ -1228,13 +1348,14 @@ public static class Clientes
             // WhatsApp) tiene otra, y el recibo va dos veces; si molesta, comparar los importes que leyó el OCR.
             var imagenes = x.Firmado.Where(SeCorrige).DistinctBy(h => h.Lectura.Huella ?? $"{h.Ruta}|{h.Hoja}").ToList();
             if (imagenes.Count > 0 && Libre(Archivo(firmados, x, r)))
-                plan.Add(new(Accion.Corregido, Archivo(firmados, x, r), x.Empleado, imagenes));
+                plan.Add(new(Accion.Corregido, Archivo(firmados, x, r), x.Empleado, imagenes, x.Clave));
 
             // Las iniciales del estudio, sobre el recibo sin firmar del PDF con menos empleados (el suelto, si está).
-            if (x.Firma == Firma.Falta && conIniciales.Contains(x.Empleado.Cuil) && x.SinFirmar.Count > 0 && Libre(Archivo(firmados, x, r)))
+            if (x.Firma == Firma.Falta && conIniciales.Contains(x.Clave) && x.SinFirmar.Count > 0 && Libre(Archivo(firmados, x, r)))
             {
                 var pdf = x.SinFirmar.GroupBy(h => h.Ruta, StringComparer.OrdinalIgnoreCase).MinBy(g => empleadosPorPdf[g.Key])!;
-                plan.Add(new(Accion.Iniciales, Archivo(firmados, x, r), x.Empleado, pdf.ToList()));
+                // Y las hojas que ese PDF no tiene: el que cobra por dos locales trae el otro recibo en otro PDF.
+                plan.Add(new(Accion.Iniciales, Archivo(firmados, x, r), x.Empleado, [.. pdf, .. Distintas([.. pdf, .. x.SinFirmar]).Except(pdf)], x.Clave));
             }
             // Los PDF sin firmar, el de todos juntos y los sueltos, son los que el estudio arma para mandarle al cliente:
             // no se separan ni se tocan, solo se leen (a quién le falta la firma, y la base de la copia con iniciales).
@@ -1264,19 +1385,30 @@ public static class Clientes
         bool Esta(Renglon x) => x.Firmado.Any(h => EnElConsolidado(h)
             && (x.Firma == Firma.ConIniciales || !h.Lectura.Texto.Contains($"INICIALES {x.Empleado.Cuil}")));
         // Los que se estampan en este mismo guardado, con su hoja sin firmar: Consolidar la estampa igual que la copia.
-        var estampados = plan.Where(p => p.Accion == Accion.Iniciales).ToDictionary(p => p.Empleado!.Cuil, p => p.Hojas);
+        var estampados = plan.Where(p => p.Accion == Accion.Iniciales).ToDictionary(p => p.Clave!, p => p.Hojas);
         var empleadosPorArchivo = r.Renglones.SelectMany(x => x.Firmado.Select(h => (h.Ruta, x.Empleado.Cuil))).Distinct()
             .GroupBy(t => t.Ruta, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
-        // En el orden de los recibos sin firmar de todos juntos, que es el de la hoja que firmaron.
-        var todos = empleadosPorPdf.Count > 0 ? empleadosPorPdf.MaxBy(p => p.Value).Key : null;
+        // En el orden de los recibos sin firmar de todos juntos, que es el de la hoja que firmaron: los aguinaldos, en el suyo.
+        string? Todos(bool sac) => r.Renglones.Where(x => x.Sac == sac).SelectMany(x => x.SinFirmar).Select(h => h.Ruta).MaxBy(p => empleadosPorPdf[p]);
+        var (todos, todosSac) = (Todos(false), Todos(true));
+        // Un recibo de una hoja va una vez, aunque haya llegado dos (la foto sacada de nuevo). Uno de dos o más va entero: las hojas del
+        // archivo que las trae a todas o, si ninguno, todas las que mandó.
+        IEnumerable<Hallazgo> SusHojas(Renglon x)
+        {
+            bool EsElSuyo(Hallazgo h) => h.Ruta.Equals(Archivo(firmados, x, r), StringComparison.OrdinalIgnoreCase);
+            var suyas = x.Firmado.Where(h => !EnElConsolidado(h)).OrderByDescending(h => empleadosPorArchivo[h.Ruta]).ThenBy(EsElSuyo)
+                .DistinctBy(h => h.Lectura.Huella ?? $"{h.Ruta}|{h.Hoja}").ToList();
+            var cuantas = HojasParaFirmar(x);
+            if (cuantas == 1) return suyas.Take(1);
+            if (suyas.GroupBy(h => h.Ruta, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() >= cuantas) is { } entero) return entero;
+            return suyas.Any(h => !EsElSuyo(h)) ? suyas.Where(h => !EsElSuyo(h)) : suyas;
+        }
         var nuevas = r.Renglones
-            .Where(x => (x.Firma is Firma.Firmado or Firma.PorNombre or Firma.ConIniciales || estampados.ContainsKey(x.Empleado.Cuil)) && !Esta(x))
-            .OrderBy(x => x.SinFirmar.FirstOrDefault(h => h.Ruta == todos)?.Hoja ?? int.MaxValue)
+            .Where(x => (x.Firma is Firma.Firmado or Firma.PorNombre or Firma.ConIniciales || estampados.ContainsKey(x.Clave)) && !Esta(x))
+            .OrderBy(x => x.Sac).ThenBy(x => x.SinFirmar.FirstOrDefault(h => h.Ruta == (x.Sac ? todosSac : todos))?.Hoja ?? int.MaxValue)
             // De cada uno, la hoja del archivo con más empleados (el escaneo de todos juntos) antes que su archivo suelto,
             // que suele ser una copia de esa hoja: así una hoja con dos recibos va una sola vez.
-            .SelectMany(x => estampados.TryGetValue(x.Empleado.Cuil, out var hojas) ? hojas
-                : [x.Firmado.Where(h => !EnElConsolidado(h)).OrderByDescending(h => empleadosPorArchivo[h.Ruta])
-                    .ThenBy(h => h.Ruta.Equals(Archivo(firmados, x, r), StringComparison.OrdinalIgnoreCase)).First()])
+            .SelectMany(x => estampados.TryGetValue(x.Clave, out var hojas) ? hojas : SusHojas(x))
             // Pero un escaneo, con sus hojas como vinieron: el cliente no las escanea en el orden de los sin firmar, y
             // con el de los sin firmar, el de un cliente de octubre 2026 salía con las hojas 1, 4, 2 y 3.
             .GroupBy(h => h.Ruta, StringComparer.OrdinalIgnoreCase).SelectMany(g => g.OrderBy(h => h.Hoja))
@@ -1321,12 +1453,12 @@ public static class Clientes
     /// sin que se pierda nada de lo que trae.</summary>
     static bool SeAparta(Revision r, string ruta, Func<ASuMes, bool> enSuMes) =>
         DelArchivo(r, ruta) is { Count: > 0 } hojas && hojas.All(o => o.Entero && !o.PorConfirmar && o.Cuils.Count > 0
-            && o.Cuils.All(c => r.ALlevar.Any(l => l.Empleado.Cuil == c && l.Mes == o.Mes && enSuMes(l))));
+            && o.Cuils.All(c => r.ALlevar.Any(l => l.Empleado.Cuil == c && l.Mes == o.Mes && l.Sac == o.Sac && enSuMes(l))));
 
     /// <summary>Los recibos para su mes de los dueños de lo que traen estos archivos. Por el dueño y el mes, no por las
     /// hojas: una foto repetida (la misma imagen en dos archivos) va una sola vez en lo que se lleva, con la hoja del otro.</summary>
     public static IEnumerable<ASuMes> LoQueTraen(Revision r, IReadOnlySet<string> rutas) => r.ALlevar.Where(l =>
-        r.OtrosMeses.Any(o => rutas.Contains(o.Hoja.Ruta) && !o.PorConfirmar && o.Mes == l.Mes && o.Cuils.Contains(l.Empleado.Cuil)));
+        r.OtrosMeses.Any(o => rutas.Contains(o.Hoja.Ruta) && !o.PorConfirmar && o.Mes == l.Mes && o.Sac == l.Sac && o.Cuils.Contains(l.Empleado.Cuil)));
 
     /// <summary>Qué se puede hacer con un archivo de los firmados que trae recibos de otro mes. Llevar: alguno todavía no
     /// está en su mes y tiene adónde ir; se guarda allá y, si el archivo entero es de otro mes, después pasa aparte. Quitar:
@@ -1345,14 +1477,21 @@ public static class Clientes
 
     // Una hoja de PDF que es una foto con el texto por encima (lo que arman Adobe Scan y los escáneres): las imágenes
     // cubren más de la mitad de la hoja. Un recibo hecho en la computadora, a lo sumo trae un logo.
+    internal static bool EsUnaFoto(Page p) => p.GetImages().Sum(i => i.BoundingBox.Area) > 0.5 * p.Width * p.Height;
+
+    // Una vez por archivo: se pregunta por cada hoja, y abrir el PDF entero cada vez se nota si es grande o viene por la red.
+    static readonly ConcurrentDictionary<(string, long, DateTime), bool[]> DeFoto = new();
     static bool Escaneada(Hallazgo h)
     {
         if (h.Hoja == 0) return false;
         try
         {
-            using var doc = PdfDocument.Open(h.Ruta);
-            var p = doc.GetPage(h.Hoja);
-            return p.GetImages().Sum(i => i.BoundingBox.Area) > 0.5 * p.Width * p.Height;
+            var f = new FileInfo(h.Ruta);
+            return DeFoto.GetOrAdd((f.FullName.ToUpperInvariant(), f.Length, f.LastWriteTimeUtc), _ =>
+            {
+                using var doc = PdfDocument.Open(h.Ruta);
+                return doc.GetPages().Select(EsUnaFoto).ToArray();
+            })[h.Hoja - 1];
         }
         catch { return false; } // si no se puede abrir, se queda como está
     }
@@ -1391,10 +1530,10 @@ public static class Clientes
             var quienes = r.Renglones.Where(x => x.Firma == firma).ToList();
             if (quienes.Count == 0) return;
             s.AppendLine().AppendLine(titulo);
-            foreach (var x in quienes) s.AppendLine($"    {x.Nombre} · CUIL {x.Empleado.Cuil}{DeBaja(x)}");
+            foreach (var x in quienes) s.AppendLine($"    {x.Titulo} · CUIL {x.Empleado.Cuil}{DeBaja(x)}");
         }
         s.AppendLine($"{Encabezado} · {r.Cliente} · {r.Mes:00}/{r.Anio}");
-        s.AppendLine($"Revisado el {DateTime.Now:dd/MM/yyyy HH:mm} contra la nómina de AFIP ({r.Renglones.Count} empleados).");
+        s.AppendLine($"Revisado el {DateTime.Now:dd/MM/yyyy HH:mm} contra la nómina de AFIP ({r.Renglones.Count(x => !x.Sac)} empleados).");
         if (r.Faltan == 0) s.AppendLine().AppendLine("No falta ninguno.");
         Personas(r.Faltan == 1 ? "Falta 1:" : $"Faltan {r.Faltan}:", Firma.Falta);
         Personas("Con las iniciales que estampó el estudio, sin la firma del empleado:", Firma.ConIniciales);
@@ -1491,7 +1630,7 @@ public static class Clientes
         // la revisión siguiente, sin que nadie hubiera mirado la suposición.
         // Lo que se lleva a otro mes lleva el período de ese mes: así lo encuentra la revisión de ese mes.
         var llevado = e.Accion == Accion.ASuMes ? r.ALlevar.First(l => string.Equals(l.Ruta, e.Ruta, StringComparison.OrdinalIgnoreCase)) : null;
-        var porNombre = llevado?.PorNombre ?? r.Renglones.Any(x => x.Empleado == e.Empleado && x.Firma == Firma.PorNombre);
+        var porNombre = llevado?.PorNombre ?? r.Renglones.Any(x => x.Clave == e.Clave && x.Firma == Firma.PorNombre);
         b.DocumentInformation.Keywords = $"{e.Empleado!.Cuil} {llevado?.Mes ?? r.Mes:00}/{llevado?.Anio ?? r.Anio}" + (e.Accion == Accion.Iniciales ? " iniciales" : "")
             + (porNombre ? " por nombre" : "");
         if (e.Accion is Accion.Corregido or Accion.ASuMes)
@@ -1552,18 +1691,21 @@ public static class Clientes
         // volvía a agregar en cada guardado. Los encontrados solo por el nombre llevan «POR NOMBRE»: siguen para revisar.
         // Los de las iniciales del estudio, «INICIALES»: sin eso, la revisión siguiente los contaba firmados por el empleado.
         // Una hoja que ya decía «INICIALES» lo sigue diciendo aunque después haya llegado el firmado: es la copia.
-        void Quienes(PdfPageBuilder p, string ruta, int hoja) => Recibos.Invisible(p, fuente, string.Join(" ", r.Renglones
+        // ponytail-keep: a una hoja que ya estaba («yaDice», su texto) no se le escribe de nuevo lo que ya dice, y lo que le falta va
+        // en otro renglón. Encimado en el mismo lugar se leía «CCUUIILL 2277--2233…», y la revisión siguiente no encontraba a nadie en
+        // las hojas de antes: las leía otra vez con el OCR o las volvía a sumar al final.
+        void Quienes(PdfPageBuilder p, string ruta, int hoja, string yaDice = "") => Recibos.Invisible(p, fuente, string.Join(" ", r.Renglones
             .Select(x => (x, h: x.Firmado.Concat(x.Firma == Firma.Falta ? x.SinFirmar : [])
                 .FirstOrDefault(h => h.Hoja == hoja && h.Ruta.Equals(ruta, StringComparison.OrdinalIgnoreCase))))
-            .Where(t => t.h is not null)
+            .Where(t => t.h is not null && !yaDice.Contains(t.x.Empleado.Cuil))
             .Select(t => $"{(t.x.Firma is Firma.ConIniciales or Firma.Falta || t.h!.Lectura.Texto.Contains($"INICIALES {t.x.Empleado.Cuil}") ? "INICIALES"
-                : t.x.Firma == Firma.PorNombre ? "POR NOMBRE" : "CUIL")} {t.x.Empleado.Cuil} {Regex.Replace(Normal(t.x.Empleado.Nombre), "[^A-Z ]", "")}")));
+                : t.x.Firma == Firma.PorNombre ? "POR NOMBRE" : "CUIL")} {t.x.Empleado.Cuil} {Regex.Replace(Normal(t.x.Empleado.Nombre), "[^A-Z ]", "")}{(t.x.Sac ? " SAC" : "")}")), yaDice.Length > 0 ? 28 : 20);
         // Los que se estampan ahora van con su hoja sin firmar (Planear la pone solo para ellos), estampada como la copia.
         var aEstampar = r.Renglones.Where(x => x.Firma == Firma.Falta).SelectMany(x => x.SinFirmar).ToHashSet();
         PdfDocumentBuilder.AddedFont? manuscrita = null;
         try
         {
-            await Recibos.Juntar(e.Ruta, b, (p, i) => Quienes(p, e.Ruta, i), async () =>
+            await Recibos.Juntar(e.Ruta, b, (p, antes) => Quienes(p, e.Ruta, antes.Number, antes.Text), async () =>
             {
                 foreach (var h in e.Hojas)
                     Quienes(aEstampar.Contains(h) ? Estampar(b, Abrir(h.Ruta), h.Hoja, () => manuscrita ??= b.AddTrueTypeFont(Recibos.Manuscrita.Value)).Copia

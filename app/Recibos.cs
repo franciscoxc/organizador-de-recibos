@@ -1,6 +1,8 @@
 using System.Text.RegularExpressions;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.Content;
 using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Exceptions;
 using UglyToad.PdfPig.Fonts.Standard14Fonts;
 using UglyToad.PdfPig.Writer;
 
@@ -104,6 +106,40 @@ public static class Recibos
     public static IEnumerable<string> Cuils(string texto) =>
         CuilRegex.Matches(texto).Select(m => $"{m.Groups[1].Value}-{m.Groups[2].Value}-{m.Groups[3].Value}").Where(CuilValido);
 
+    /// <summary>Los importes de una hoja. El mismo recibo los trae iguales aunque tenga las iniciales o esté en el combinado; el
+    /// aguinaldo, o la segunda hoja, traen otros.</summary>
+    public static HashSet<string> Importes(string texto) => Regex.Matches(texto, @"\d{1,3}(?:\.\d{3})*,\d{2}(?!\d)").Select(m => m.Value).ToHashSet();
+
+    /// <summary>Si una hoja es del aguinaldo, que el estudio liquida en un PDF aparte («RECIBOS SAC 12 2026.PDF»); null si no se sabe.
+    /// La liquidación final también nombra su SAC, pero trae además las vacaciones y los conceptos de todos los meses.</summary>
+    // Medido con los recibos de octubre a diciembre de 2026: reconoce 483 de 489 aguinaldos, y no confunde con uno a ninguno de los
+    // 560 sueldos, las 37 liquidaciones finales ni las 360 fotos y escaneos que no lo son.
+    public static bool? EsAguinaldo(string texto)
+    {
+        var n = Clientes.Normal(texto);
+        return Regex.IsMatch(n, "VACACION|PRESENTISMO|PREAVISO|INDEMN|INCREMENTO|RECOMPOSICION") ? false
+            : Regex.IsMatch(n, @"\bSAC\b|AGUINALDO|SEMESTRE") ? true : null;
+    }
+
+    static HashSet<string> Importes(IEnumerable<(PdfDocument Doc, int Hoja, Palabra? Firma)> hojas) =>
+        hojas.SelectMany(h => Importes(string.Join(" ", h.Doc.GetPage(h.Hoja).GetWords().Select(w => w.Text)))).ToHashSet();
+
+    // Si el recibo que se separa es otro que el guardado: los dos tienen importes, y la mitad o más de los suyos no están ahí. El
+    // corregido repite casi todos (71 de 76, en noviembre de 2026) y es el mismo; el aguinaldo, a lo sumo la cuarta parte de los del
+    // sueldo. Uno escaneado no los tiene: como siempre, el que está se respeta.
+    static bool EsOtro(HashSet<string> nuevos, HashSet<string> guardados) =>
+        nuevos.Count > 0 && guardados.Count > 0 && nuevos.Count(guardados.Contains) * 2 <= nuevos.Count;
+
+    static bool EsOtro(HashSet<string> nuevos, string guardado)
+    {
+        try
+        {
+            using var d = PdfDocument.Open(guardado);
+            return EsOtro(nuevos, d.GetPages().SelectMany(p => Importes(string.Join(" ", p.GetWords().Select(w => w.Text)))).ToHashSet());
+        }
+        catch { return false; }
+    }
+
     // El dígito verificador descarta los números que el OCR leyó mal.
     public static bool CuilValido(string cuil)
     {
@@ -193,6 +229,18 @@ public static class Recibos
         return string.Join(" ", renglones.SelectMany(r => r.OrderBy(w => w.Izq)).Select(w => w.Texto));
     }
 
+    /// <summary>Por qué falló algo, para mostrarlo. .NET y PdfPig lo dicen en inglés, y lo lee quien tiene que cerrar el archivo o
+    /// bajarlo de nuevo; lo demás lo dice Windows, en el idioma de la PC.</summary>
+    internal static string Motivo(Exception e) => e switch
+    {
+        PdfDocumentFormatException => "el PDF está dañado o a medio copiar",
+        PdfDocumentEncryptedException => "el PDF tiene contraseña",
+        UnauthorizedAccessException => "Windows no da permiso",
+        FileNotFoundException or DirectoryNotFoundException => "ya no está",
+        IOException { HResult: unchecked((int)0x80070020) or unchecked((int)0x80070021) } => "está abierto en otro programa o en otra PC",
+        _ => e.Message,
+    };
+
     public static string Sufijo(Nomina n) => $" {n.Mes:00} {n.Anio}.pdf";
 
     /// <summary>Cada empleado de la nómina con su recibo de ese período, o null si no está en ninguna carpeta. PorNombre: ese
@@ -224,6 +272,10 @@ public static class Recibos
                     // Como en Clientes: con la marca «por nombre», el CUIL que está en las palabras clave y no en la hoja lo
                     // puso la app, no se leyó. Si otro archivo trae el suyo leído, vale ese.
                     var supuestos = d.Information.Keywords?.Contains("por nombre") == true ? cs.Except(Cuils(hojas)).ToHashSet() : [];
+                    // La nómina de un solo empleado también tiene su CUIL y el CUIT, y pasaba por su recibo.
+                    if (Descargas.EsNomina(hojas)) continue;
+                    // El de otro empleador no prueba nada: hay gente que trabaja para dos clientes.
+                    if (n.Cuit is { } cuit && cs.Count == 2 && !cs.Contains(cuit)) continue;
                     // Un recibo separado tiene a lo sumo dos números: el CUIL del empleado y el CUIT del empleador.
                     // Uno con más es el PDF de todos juntos y no prueba que el recibo de cada uno se haya separado.
                     if (delPeriodo && cs.Count <= 2)
@@ -235,11 +287,18 @@ public static class Recibos
         return n.Empleados.Select(e => recibos.TryGetValue(e.Cuil, out var r) ? (e, r.Archivo, r.PorNombre) : (e, (string?)null, false)).ToList();
     }
 
+    /// <summary>La última nómina de la tanda con los empleados de las otras del mismo empleador y mes: puede venir partida en varios
+    /// PDF, como en Clientes.NominaDelMes.</summary>
+    public static Nomina Ultima(IReadOnlyList<Nomina> ns) => ns[^1] with
+    {
+        Empleados = ns.Where(n => (n.Cuit, n.Mes, n.Anio) == (ns[^1].Cuit, ns[^1].Mes, ns[^1].Anio)).SelectMany(n => n.Empleados).DistinctBy(e => e.Cuil).ToList()
+    };
+
     public static string SinComa(string nombre) => Regex.Replace(nombre.Replace(",", " "), @"\s+", " ").Trim().ToUpperInvariant();
 
     // "PEREZ, JUAN CARLOS" -> "P.J.C.": en el orden del recibo, apellidos y después nombres.
     public static string Iniciales(string nombre) =>
-        string.Concat(SinComa(nombre).Split(' ').Where(p => p.Length > 0 && p.All(char.IsLetter)).Select(p => p[0] + "."));
+        string.Concat(SinComa(nombre).Split(' ').Where(p => p.Length > 0 && char.IsLetter(p[0])).Select(p => p[0] + "."));
 
     public static string NombreArchivo(string nombre, int mes, string anio) =>
         $"{Limpiar(SinComa(nombre))} {mes:00} {anio}.pdf";
@@ -278,7 +337,7 @@ public static class Recibos
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                avisar($"⚠ {donde}: {e.Message}");
+                avisar($"⚠ {donde}: {Motivo(e)}");
             }
         }
         return nomina;
@@ -347,7 +406,13 @@ public static class Recibos
         {
             foreach (var ruta in pdfs)
             {
-                var doc = PdfDocument.Open(ruta);
+                PdfDocument doc;
+                try { doc = PdfDocument.Open(ruta); }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    avisar($"⚠ {Path.GetFileName(ruta)}: no lo pude abrir ({Motivo(e)})");
+                    continue;
+                }
                 docs.Add(doc);
                 var carpeta = carpetaSalida ?? Path.GetDirectoryName(Path.GetFullPath(ruta))!;
                 Nomina? nomina = null;
@@ -370,7 +435,7 @@ public static class Recibos
                     }
                     catch (Exception e) when (e is not OperationCanceledException)
                     {
-                        avisar($"⚠ {donde}: {e.Message}");
+                        avisar($"⚠ {donde}: {Motivo(e)}");
                     }
                 }
                 if (nomina is not null) nominas.Add(nomina);
@@ -401,8 +466,8 @@ public static class Recibos
                 return hallada?.Empleados;
             }
             // Cómo escriben a cada uno los recibos sin firmar de la carpeta del mes, leídos una vez por carpeta.
-            var sinFirmar = new Dictionary<string, Dictionary<string, Hoja>>(StringComparer.OrdinalIgnoreCase);
-            Dictionary<string, Hoja> RecibosDe(string ruta, (int Mes, string Anio) p, IReadOnlyList<Empleado> nomina)
+            var sinFirmar = new Dictionary<string, Dictionary<string, List<Hallazgo>>>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, List<Hallazgo>> RecibosDe(string ruta, (int Mes, string Anio) p, IReadOnlyList<Empleado> nomina)
             {
                 if (CarpetaDelMes(ruta, p) is not { } carpeta) return [];
                 if (!sinFirmar.TryGetValue(carpeta, out var hs)) sinFirmar[carpeta] = hs = Clientes.RecibosSinFirmar(carpeta, nomina);
@@ -424,7 +489,7 @@ public static class Recibos
                         && (Clientes.Nombrados(recibo.Nombre, nomina, [], "") is [var quien] ? quien : Clientes.PorCuilParecido(texto, nomina)) is { } q)
                         porNombre.Add(q.Cuil);
                 }
-                Agregar((carpeta, recibo.Empleador, recibo.Nombre, recibo.Mes, recibo.Anio), (doc, numero, recibo.Firma), leidos, porNombre);
+                Agregar((carpeta, recibo.Empleador, SinComa(recibo.Nombre), recibo.Mes, recibo.Anio), (doc, numero, recibo.Firma), leidos, porNombre);
             }
 
             foreach (var (doc, ruta, numero, carpeta, texto, error) in sinLeer)
@@ -448,7 +513,7 @@ public static class Recibos
                     var comoEscriben = RecibosDe(ruta, periodo, nomina);
                     var empleador = hermana?.Empleador
                         ?? leidas.FirstOrDefault(l => l.Carpeta == carpeta && (l.Recibo.Mes, l.Recibo.Anio) == periodo).Recibo?.Empleador
-                        ?? comoEscriben.Values.FirstOrDefault()?.Empleador ?? "EMPLEADOR";
+                        ?? comoEscriben.Values.FirstOrDefault()?[0].Lectura.Empleador ?? "EMPLEADOR";
                     var porCuil = Clientes.DeLaNomina(texto, nomina.Select(e => e.Cuil));
                     quienes.AddRange(nomina.Where(e => porCuil.Contains(e.Cuil)).Select(e => (e, false)));
                     // Una hoja puede traer dos recibos, escaneados de a dos: la tiene cada uno.
@@ -458,7 +523,7 @@ public static class Recibos
                         // Con el que ya tiene su recibo en esta tanda (es otra hoja suya); si no, con su nombre.
                         var clave = grupos.Where(g => g.Key.Carpeta == carpeta && (g.Key.Mes, g.Key.Anio) == periodo && g.Value.Any(t => t.Cuils.Contains(e.Cuil)))
                             .Select(g => ((string, string, string, int, string)?)g.Key).FirstOrDefault()
-                            ?? (carpeta, empleador, SinComa(comoEscriben.GetValueOrDefault(e.Cuil)?.Nombre ?? e.Nombre), periodo.Mes, periodo.Anio);
+                            ?? (carpeta, empleador, SinComa(comoEscriben.GetValueOrDefault(e.Cuil)?[0].Lectura.Nombre ?? e.Nombre), periodo.Mes, periodo.Anio);
                         string[] suyo = [e.Cuil];
                         Agregar(clave, (doc, numero, null), supuesto ? [] : suyo, supuesto ? suyo : []);
                     }
@@ -482,8 +547,14 @@ public static class Recibos
                     var salida = Path.Combine(destino, NombreArchivo(nombre + propio, mes, anio));
                     if (File.Exists(salida))
                     {
-                        yaEstaban.Add(salida);
-                        continue;
+                        // El sueldo y el aguinaldo del mismo mes se llaman igual: si lo guardado es otro recibo, este va al lado, con « (2)».
+                        var suyos = Importes(hojas);
+                        if (Directory.GetFiles(destino, Path.GetFileNameWithoutExtension(salida) + "*.pdf").Any(f => !EsOtro(suyos, f)))
+                        {
+                            yaEstaban.Add(salida);
+                            continue;
+                        }
+                        salida = Descargas.Libre(salida);
                     }
                     pendientes.Add((salida, async () =>
                     {
@@ -492,7 +563,7 @@ public static class Recibos
                         // y la revisión de la nómina los busca ahí. «iniciales» marca los que llevan las del estudio:
                         // la revisión de clientes no los cuenta como firmados por el empleado. «por nombre», los que se
                         // encontraron por el nombre: las dos revisiones los muestran para mirar, como hace Clientes con los suyos.
-                        builder.DocumentInformation.Keywords = string.Join(" ", cuils) + $" {mes:00}/{anio}" + (iniciales ? " iniciales" : "")
+                        builder.DocumentInformation.Keywords = string.Join(" ", cuils) + $" {mes:00}/{anio}" + (iniciales ? " iniciales" : hojas.All(h => SinFirmar(h.Doc, h.Hoja)) ? " sin firmar" : "")
                             + (porNombre.Count > 0 ? " por nombre" : "");
                         Copiar(builder, iniciales ? builder.AddTrueTypeFont(Manuscrita.Value) : null, nombre, hojas);
                         Directory.CreateDirectory(destino);
@@ -513,19 +584,29 @@ public static class Recibos
                 var destino = Path.Combine(carpeta, Limpiar(SinComa(empleador)));
                 var ruta = Path.Combine(destino, NombreArchivo($"{empleador} RECIBOS{(iniciales ? " FIRMADOS" : "")}", mes, anio));
                 HashSet<string>? estan = null;
+                List<(HashSet<string> Cuils, HashSet<string> Importes)> paginas = [];
                 if (File.Exists(ruta))
                     try
                     {
                         using var d = PdfDocument.Open(ruta);
-                        estan = Cuils(d.Information.Keywords + " " + string.Join(" ", d.GetPages().SelectMany(p => p.GetWords()).Select(w => w.Text))).ToHashSet();
+                        var porHoja = d.GetPages().Select(p => string.Join(" ", p.GetWords().Select(w => w.Text))).ToList();
+                        paginas = porHoja.Select(t => (Cuils(t).ToHashSet(), Importes(t))).ToList();
+                        estan = Cuils(d.Information.Keywords + " " + string.Join(" ", porHoja)).ToHashSet();
                     }
                     catch (Exception e) when (e is not OperationCanceledException)
                     {
-                        avisar($"⚠ {Path.GetFileName(ruta)}: no lo pude abrir, así que no lo completé ({e.Message})");
+                        avisar($"⚠ {Path.GetFileName(ruta)}: no lo pude abrir, así que no lo completé ({Motivo(e)})");
                         continue;
                     }
+                // Está quien tiene ahí este mismo recibo: con el sueldo ya puesto, el aguinaldo es otra hoja y también va.
+                bool Esta(List<(PdfDocument, int, Palabra?)> hojas, HashSet<string> cuils)
+                {
+                    if (estan is null || !cuils.IsSubsetOf(estan)) return false;
+                    var suyos = paginas.Where(p => cuils.IsSubsetOf(p.Cuils)).SelectMany(p => p.Importes).ToHashSet();
+                    return !EsOtro(Importes(hojas), suyos);
+                }
                 var faltan = g.SelectMany(kv => kv.Value.Select(t => (kv.Key.Nombre, t.Hojas, t.Cuils, t.PorNombre)))
-                    .Where(t => estan is null || !t.Cuils.IsSubsetOf(estan))
+                    .Where(t => !Esta(t.Hojas, t.Cuils))
                     .OrderBy(t => docs.IndexOf(t.Hojas[0].Doc)).ThenBy(t => t.Hojas[0].Hoja).ToList();
                 if (faltan.Count == 0) continue;
                 combinados.Add((ruta, async () =>
@@ -541,7 +622,7 @@ public static class Recibos
                         // Quién está en cada hoja; los encontrados por el nombre, con «POR NOMBRE», como en el consolidado. Una hoja
                         // con dos recibos va una sola vez, con los dos.
                         var quienes = faltan.SelectMany(t => t.Hojas.Select(h => (Clave: (h.Doc, h.Hoja),
-                                Texto: string.Join(" ", t.Cuils.Select(c => $"{(t.PorNombre.Contains(c) ? "POR NOMBRE" : "CUIL")} {c}")))))
+                                Texto: (!iniciales && SinFirmar(h.Doc, h.Hoja) ? "SIN FIRMAR " : "") + string.Join(" ", t.Cuils.Select(c => $"{(t.PorNombre.Contains(c) ? "POR NOMBRE" : "CUIL")} {c}")))))
                             .GroupBy(x => x.Clave).ToDictionary(k => k.Key, k => string.Join(" ", k.Select(x => x.Texto).Distinct()));
                         var puestas = new HashSet<(PdfDocument, int)>();
                         foreach (var (nombre, hojas, _, _) in faltan)
@@ -561,7 +642,9 @@ public static class Recibos
                 combinados.Clear();
             }
             // Los recibos primero y el combinado al final: llega último, con todos.
-            foreach (var (_, escribir) in pendientes.Concat(combinados)) await escribir();
+            foreach (var (ruta, escribir) in pendientes.Concat(combinados))
+                try { await escribir(); }
+                catch (Exception e) when (e is not OperationCanceledException) { avisar($"⚠ {Path.GetFileName(ruta)}: no lo pude guardar ({Motivo(e)})"); }
         }
         finally
         {
@@ -569,6 +652,9 @@ public static class Recibos
         }
         return new Resultado(creados, [.. nominas, .. halladas], yaEstaban, hechos);
     }
+
+    // La hoja tal como sale del sistema, con texto y sin ser una foto: separada sin iniciales, todavía no la firmó nadie.
+    static bool SinFirmar(PdfDocument doc, int hoja) => doc.GetPage(hoja) is var p && p.Letters.Count > 0 && !Clientes.EsUnaFoto(p);
 
     static IEnumerable<(int Mes, string Anio)> Periodos(string texto) =>
         Periodo.Matches(texto).Select(m => (int.Parse(m.Groups[1].Value), m.Groups[2].Value));
@@ -596,7 +682,7 @@ public static class Recibos
     /// <summary>Un PDF que junta recibos: nuevo, o el que ya estaba con lo que le falta al final. Las hojas que tenía quedan
     /// como estaban (cada una pasa por «vieja», por si hay que escribirle quién está). «agregar» suma lo nuevo al final y dice
     /// cuántas hojas son. Se arma aparte y recién entero ocupa el lugar del anterior: si algo falla, queda el que había.</summary>
-    internal static async Task Juntar(string ruta, PdfDocumentBuilder b, Action<PdfPageBuilder, int>? vieja, Func<Task<int>> agregar)
+    internal static async Task Juntar(string ruta, PdfDocumentBuilder b, Action<PdfPageBuilder, Page>? vieja, Func<Task<int>> agregar)
     {
         var existe = File.Exists(ruta);
         var anterior = existe ? PdfDocument.Open(ruta) : null;
@@ -607,7 +693,7 @@ public static class Recibos
             for (var i = 1; i <= antes; i++)
             {
                 var p = b.AddPage(anterior!, i);
-                vieja?.Invoke(p, i);
+                vieja?.Invoke(p, anterior!.GetPage(i));
             }
             var nuevas = await agregar();
             pdf = b.Build();
@@ -638,11 +724,11 @@ public static class Recibos
 
     /// <summary>Quién está en la hoja, en texto que no se ve pero se lee: la revisión siguiente lo encuentra sin OCR, y con
     /// Ctrl+F se busca a cualquiera.</summary>
-    internal static void Invisible(PdfPageBuilder p, PdfDocumentBuilder.AddedFont fuente, string texto)
+    internal static void Invisible(PdfPageBuilder p, PdfDocumentBuilder.AddedFont fuente, string texto, double alto = 20)
     {
         if (texto.Length == 0) return;
         p.SetTextRenderingMode(TextRenderingMode.Neither);
-        p.AddText(texto, 4, new PdfPoint(20, 20), fuente);
+        p.AddText(texto, 4, new PdfPoint(20, alto), fuente);
         // El modo del texto sigue valiendo para lo que se escriba después en la hoja (es del estado gráfico, no de este
         // texto): vuelve a «pintar», para que nada de lo que venga atrás quede invisible.
         p.SetTextRenderingMode(TextRenderingMode.Fill);

@@ -87,11 +87,16 @@ public static class Actualizador
     public static void Reemplazar(string nuevo)
     {
         var exe = Environment.ProcessPath!;
+        Cambiar(exe, nuevo);
+        Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
+    }
+
+    internal static void Cambiar(string exe, string nuevo)
+    {
         var viejo = exe + ".old";
         File.Move(exe, viejo, true);
         try { File.Move(nuevo, exe); }
         catch { File.Move(viejo, exe); throw; } // sin esto la PC quedaría sin el programa
-        Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true });
     }
 
     public static void BorrarViejo()

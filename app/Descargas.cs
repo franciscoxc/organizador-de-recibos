@@ -24,6 +24,8 @@ public record Bandeja(string Carpeta, List<Acomodo> Acomodos, List<SinUbicar> Si
 {
     /// <summary>Los papeles de ARCA de la carpeta con adónde va cada uno (ver Documentos).</summary>
     public List<Papel> Papeles { get; init; } = [];
+    /// <summary>Lo que no se pudo escribir en este guardado: el original de eso no se mueve.</summary>
+    public HashSet<string> NoGuardados { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public static class Descargas
@@ -90,12 +92,19 @@ public static class Descargas
         return Convert.ToHexString(SHA256.HashData(datos));
     });
 
+    /// <summary>Si dos archivos tienen los mismos bytes. Uno que otra PC está escribiendo no se puede leer: por ahora, no.</summary>
+    internal static bool Mismo(FileInfo a, FileInfo b)
+    {
+        try { return a.Length == b.Length && Suma(a) == Suma(b); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     // Si ese mismo archivo (los mismos bytes, con cualquier nombre) ya está en la carpeta del mes del cliente: la foto bajada
     // de nuevo que ya se había guardado a mano, con su nombre de WhatsApp. Solo se leen los del mismo tamaño.
     static bool YaEstaEnElMes(string bajado, List<FileInfo> delMes)
     {
         var f = new FileInfo(bajado);
-        return delMes.Any(m => m.Length == f.Length && Suma(m) == Suma(f));
+        return delMes.Any(m => Mismo(m, f));
     }
 
     // La marca de una hoja bajada, que el recibo guardado lleva en sus palabras clave: dice qué hojas trae. Sale de los bytes
@@ -122,7 +131,7 @@ public static class Descargas
 
     // La página «Ver Nómina» y la consulta de nómina de AFIP, como en Recibos.EsNomina: ningún formato de recibo dice ninguna
     // de las dos palabras.
-    static bool EsNomina(string texto) => Clientes.Normal(texto) is var n && (n.Contains("NOMINA") || Regex.IsMatch(n, @"\bCONTRIBUYENTE\b"));
+    internal static bool EsNomina(string texto) => Clientes.Normal(texto) is var n && (n.Contains("NOMINA") || Regex.IsMatch(n, @"\bCONTRIBUYENTE\b"));
 
     // Un PDF que armó la app trae el CUIL en las palabras clave: sus hojas no pasan por el OCR.
     static bool TraeCuil(string texto) => Regex.IsMatch(texto, @"\b\d{2}-?\d{8}-?\d\b");
@@ -160,7 +169,7 @@ public static class Descargas
             async (i, _) =>
             {
                 try { leidos[i] = await Clientes.Leer(archivos[i], true, leer, memoria, TraeCuil, m => avisar($"Leyendo {m}"), corte, unaVez, () => Interlocked.Increment(ref porLeer), AlcanzaLaLiviana); }
-                catch (Exception ex) when (ex is not OperationCanceledException) { avisos.Enqueue($"{archivos[i].Name}: {ex.Message}"); }
+                catch (Exception ex) when (ex is not OperationCanceledException) { avisos.Enqueue($"{archivos[i].Name}: {Recibos.Motivo(ex)}"); }
             });
 
         // Constancia: la de un alta, una baja o una modificación firmada (su tipo y su fecha); null en un recibo.
@@ -192,6 +201,12 @@ public static class Descargas
                 if (constancia is { } sinFirma && !Clientes.SeCorrige(h))
                 {
                     sinUbicar.Add(new(h, $"es {Clientes.UnaConstancia(sinFirma.Tipo)} de ARCA sin firmar"));
+                    continue;
+                }
+                // Archivada como un recibo cualquiera perdía la marca, y en Clientes pasaba por firmada.
+                if (e.Claves.Contains("iniciales") || e.Claves.Contains("sin firmar"))
+                {
+                    sinUbicar.Add(new(h, e.Claves.Contains("iniciales") ? "es la copia con las iniciales del estudio, no el firmado" : "es el recibo sin firmar que separó la app"));
                     continue;
                 }
                 // Una nómina trae el período y el CUIL de todos: sin esto, la que quedó en la carpeta de descargas (la Descargas
@@ -230,7 +245,7 @@ public static class Descargas
         // Un PDF por empleado, cliente y mes, con el nombre que le pone la revisión de ese mes (el de sus recibos sin firmar). Y
         // uno por cada alta, baja o modificación, aparte.
         var acomodos = new List<Acomodo>();
-        var adonde = new Dictionary<(string, int, int, string, (string, string?)?), string>(); // (cliente, mes, año, CUIL, constancia) → la ruta en Z
+        var adonde = new Dictionary<(string, int, string, (string, string?)?), string>(); // (archivo, hoja, CUIL, constancia) → la ruta en Z
         var acomodados = Archivos(Path.Combine(carpeta, Acomodados));
         foreach (var g in asignadas.GroupBy(a => (a.Cliente, a.Mes, a.Anio)))
         {
@@ -239,16 +254,20 @@ public static class Descargas
             var firmados = Clientes.FirmadosDelMes(carpetaMes, mes);
             var sinFirmar = Clientes.RecibosSinFirmar(carpetaMes, nomina.Empleados);
             var delMes = Clientes.Archivos(carpetaMes);
-            foreach (var deUno in g.GroupBy(a => (a.Empleado.Cuil, a.Constancia)))
+            // El sueldo y el aguinaldo del mismo mes son dos recibos, cada uno con su PDF: con un solo nombre para los dos, el que
+            // llegaba después iba a REVISAR.
+            foreach (var deUno in g.GroupBy(a => (a.Empleado.Cuil, a.Constancia,
+                Sac: a.Constancia is null && Clientes.DelSac(a.Hoja, sinFirmar.GetValueOrDefault(a.Empleado.Cuil) ?? []))))
             {
                 var x = deUno.First().Empleado;
-                var nombre = Recibos.SinComa(sinFirmar.GetValueOrDefault(x.Cuil)?.Nombre ?? x.Nombre);
+                string Nombre(Empleado e) => Recibos.SinComa(sinFirmar.GetValueOrDefault(e.Cuil)?[0].Lectura.Nombre ?? e.Nombre);
+                var nombre = Clientes.ConSuCuil(Nombre(x), x.Cuil, nomina.Empleados.Select(Nombre), deUno.Key.Sac);
                 var constancia = deUno.Key.Constancia;
                 var (suCarpeta, archivo) = constancia is { } c ? (Clientes.AltasYBajasDelMes(carpetaMes, c.Tipo), Clientes.NombreConstancia(c.Tipo, nombre, c.Fecha, anio))
                     : (firmados, Recibos.NombreArchivo(nombre, mes, anio.ToString()));
                 var destino = Path.Combine(suCarpeta, archivo);
-                adonde[(cliente, mes, anio, x.Cuil, constancia)] = destino;
                 var todas = deUno.Select(a => a.Hoja).ToList();
+                foreach (var h in todas) adonde[(h.Ruta, h.Hoja, x.Cuil, constancia)] = destino;
                 // Ya está en su carpeta si cada archivo bajado ya está ahí tal cual, o si está el PDF con su nombre y trae estas hojas.
                 var yaEsta = todas.Select(h => h.Ruta).Distinct(StringComparer.OrdinalIgnoreCase).All(r => YaEstaEnElMes(r, delMes));
                 if (!yaEsta && File.Exists(destino))
@@ -278,7 +297,7 @@ public static class Descargas
         {
             var suyas = asignadas.Where(a => a.Hoja.Ruta.Equals(archivo, StringComparison.OrdinalIgnoreCase)).ToList();
             if (suyas.Select(a => a.Hoja.Hoja).Distinct().Count() == cuantas && !sinUbicar.Any(u => u.Hoja.Ruta.Equals(archivo, StringComparison.OrdinalIgnoreCase)))
-                completos[archivo] = suyas.Select(a => adonde[(a.Cliente, a.Mes, a.Anio, a.Empleado.Cuil, a.Constancia)]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                completos[archivo] = suyas.Select(a => adonde[(a.Hoja.Ruta, a.Hoja.Hoja, a.Empleado.Cuil, a.Constancia)]).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         // Los papeles: de qué cliente es cada uno, por el CUIT de su nómina, y adónde va.
@@ -366,7 +385,7 @@ public static class Descargas
                         .MaxBy(d => (d.Anio, d.Mes, d.Secuencia))?.Art?.ConArt);
             // Ya está si en su mes hay uno que dice lo mismo (la constancia pedida otro día, también), o el mismo archivo.
             var ya = delMes.FirstOrDefault(d => Documentos.Igual(d.Doc, doc)).Ruta
-                ?? Clientes.Archivos(carpetaMes).FirstOrDefault(m => m.Length == f.Length && Suma(m) == Suma(f))?.FullName;
+                ?? Clientes.Archivos(carpetaMes).FirstOrDefault(m => Mismo(m, f))?.FullName;
             if (ya is not null) return new(cliente, doc, f.FullName, ya, true, suyas) { Avisos = avisos, ParaElCliente = paraElCliente };
             // Con ese nombre puede haber otro papel (la rectificativa, o la constancia de un cambio de ART): no se pisa.
             return Documentos.Destino(doc, carpetaMes, antes) is { } destino
@@ -486,12 +505,23 @@ public static class Descargas
     }
 
     // Ese recibo ya está en Z: el PDF con su nombre, o el mismo archivo bajado tal cual (ver YaEstaEnElMes).
-    static bool EnZ(Bandeja b, string destino) =>
-        File.Exists(destino) || b.Acomodos.Any(a => a.Recibo.EnSuCarpeta && string.Equals(a.Recibo.Ruta, destino, StringComparison.OrdinalIgnoreCase));
+    static bool EnZ(Bandeja b, string destino) => !b.NoGuardados.Contains(destino) &&
+        (File.Exists(destino) || b.Acomodos.Any(a => a.Recibo.EnSuCarpeta && string.Equals(a.Recibo.Ruta, destino, StringComparison.OrdinalIgnoreCase)));
 
     /// <summary>Escribe una cosa del plan. Nunca pisa ni borra: el recibo va con CreateNew, y el original se mueve a
     /// «Acomodados» con otro nombre si ya hay uno igual, y solo si todos sus recibos ya están en Z.</summary>
     public static async Task Escribir(Escritura e, Bandeja b, Corregir corregir)
+    {
+        try { await EscribirUna(e, b, corregir); }
+        // Si falló porque ya había un archivo con ese nombre, ese archivo no es este: el original se queda.
+        catch
+        {
+            b.NoGuardados.Add(e.Ruta);
+            throw;
+        }
+    }
+
+    static async Task EscribirUna(Escritura e, Bandeja b, Corregir corregir)
     {
         switch (e.Accion)
         {
@@ -512,6 +542,8 @@ public static class Descargas
                 var papel = b.Papeles.First(p => string.Equals(p.Destino, e.Ruta, StringComparison.OrdinalIgnoreCase));
                 if (!Directory.Exists(Path.GetDirectoryName(e.Ruta))) throw new IOException($"no está la carpeta {Path.GetFileName(Path.GetDirectoryName(e.Ruta))}");
                 File.Copy(papel.Original, e.Ruta, overwrite: false);
+                // Con la nómina recién guardada ya se puede ubicar a su gente: sin esto hacía falta «Buscar de nuevo».
+                if (papel.Doc.Tipo == Documentos.Nomina) Olvidar();
                 return;
             case Accion.Acomodar:
                 // Se mira de nuevo: si un recibo suyo no se pudo guardar, el original no se mueve.

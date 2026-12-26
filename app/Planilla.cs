@@ -27,7 +27,7 @@ public static class Planilla
         var primero = new DateTime(r.Anio, r.Mes, 1);
         var filas = new List<Fila>();
         var afuera = new List<Afuera>();
-        foreach (var x in r.Renglones.OrderBy(x => x.Nombre, StringComparer.Create(new CultureInfo("es-AR"), true)))
+        foreach (var x in r.Renglones.Where(x => !x.Sac).OrderBy(x => x.Nombre, StringComparer.Create(new CultureInfo("es-AR"), true)))
         {
             var cuil = x.Empleado.Cuil;
             var cese = Fecha(x.Baja);

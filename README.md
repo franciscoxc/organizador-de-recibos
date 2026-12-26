@@ -130,6 +130,17 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   mes a la vista, y la que trae el CUIL de alguien que no es de la nómina, que
   puede ser un segundo recibo mal leído. En Descargas, donde todavía no se sabe de
   qué cliente es la hoja, alcanza con que traiga un CUIL y diga de qué mes es.
+- En el mes del aguinaldo, quien tiene los dos recibos lleva dos renglones, el del
+  sueldo y el del aguinaldo, cada uno con su firma, sus iniciales y su PDF. La app
+  distingue la foto de cada uno por lo que dice («SAC», «segundo semestre») y, si
+  eso no se lee, por los importes de los recibos sin firmar.
+- Un papel que nombra a un empleado y no es su recibo firmado no cuenta: una
+  nómina, un DNI, un certificado médico, una hoja con tres empleados o más, o el
+  recibo sin firmar que separó la app. El panel dice cuál es.
+- Lo que no se pudo leer no pasa por bueno: el cliente queda en amarillo, con «1
+  cosa para mirar», y el panel dice qué pasó. Puede ser una nómina dañada o con un
+  CUIL que no se lee, una carpeta sin permiso, o un recibo de dos hojas del que
+  volvió una sola. Un archivo que no se puede abrir no frena a los demás clientes.
 - Si entre los firmados hay un recibo de otro mes (dice «período de pago 09/2026»
   y la carpeta es la de octubre), no cuenta como firmado de nadie. El renglón del
   cliente lo avisa («6 recibos de septiembre mal ubicados»), también cuando su mes
@@ -224,7 +235,9 @@ clic:
   foto se llamaba `IMG_2034.jpg`), un lápiz al lado del empleado lo avisa. La
   foto original queda como estaba, con su nombre. Los que encontró solo por el
   nombre («ilegible, revisar») también se guardan, con una marca adentro: en la
-  revisión siguiente siguen para revisar, no cuentan como firmados.
+  revisión siguiente siguen para revisar, no cuentan como firmados. El del
+  aguinaldo lleva «SAC» en el nombre («PEREZ JUAN SAC 12 2026.pdf») y, si dos
+  empleados se llaman igual, cada archivo lleva su CUIL.
 - Las hojas de un PDF escaneado con varios recibos (Adobe Scan, un escáner) se
   separan igual que las fotos, aunque el PDF traiga su propio texto.
 - Las iniciales del estudio, solo en los recibos que elijas, entre los que no
@@ -236,7 +249,8 @@ clic:
   computadora va tal cual). Las copias con iniciales también van, marcadas por
   dentro: la revisión siguiente las sigue contando «con iniciales», y si después
   llega el firmado, se suma al final. Una hoja con dos
-  recibos va una sola vez, y un escaneo, con sus hojas en el orden en que vino.
+  recibos va una sola vez, un recibo de dos hojas va entero, y un escaneo, con sus
+  hojas en el orden en que vino. Primero van los sueldos y después los aguinaldos.
   Si ya existe y tiene a todos, no se toca. Si le falta alguien (una foto que
   llegó después), se completa: sus hojas quedan como estaban y lo que faltaba va
   al final. Cada hoja lleva escrito, invisible, quién está en ella: la revisión

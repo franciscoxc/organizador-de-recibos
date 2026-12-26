@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
@@ -2375,4 +2376,715 @@ public class ClientesTests(ITestOutputHelper salida)
     record EnClientes(int? Empleados, int? Faltan, int? PorNombre, int? Corregidos, int? HojasDelConsolidado, int? Iniciales, int? ConsolidadoConIniciales, int? DeOtroMes, int? ASuMes, int? AltasYBajas,
         int? Apartados = null);
     record EnSeparar(string Pdf, int? Recibos, int? PorNombre, int? Faltan);
+
+    // ---- Los arreglos de la auditoría de la 1.2.11: el número del nombre es el del hallazgo. Datos inventados. ----
+    static readonly Corregir Blanca = _ => Task.FromResult((Convert.FromBase64String(Jpeg), 2, 2));
+    static readonly SacarHuella PorArchivo = (ruta, hoja) => Task.FromResult<string?>($"{Path.GetFileName(ruta)}#{hoja}");
+    static LeerImagen Lee(Dictionary<string, string> textos) => (ruta, _, _) => Task.FromResult(new Lectura(textos.GetValueOrDefault(Path.GetFileName(ruta), ""), Ocr: true));
+    static Task<Revision> Rev(string cliente, int mes, LeerImagen leer, Memoria m) => Clientes.Revisar(cliente, mes, 2026, null, leer, m, _ => { }, CancellationToken.None, PorArchivo);
+    static Task<Bandeja> RevisarBajados(string d, string clientes, LeerImagen leer, Memoria m, int mes = 11) =>
+        Descargas.Revisar(d, _ => clientes, new DateTime(2026, mes, 15), null, leer, m, _ => { }, CancellationToken.None, PorArchivo);
+    static async Task Guardar(Revision r, IEnumerable<Escritura> plan) { foreach (var e in plan) await Clientes.Escribir(e, r, Blanca); }
+    static string Clientes26(string raiz) => Directory.CreateDirectory(Path.Combine(raiz, "CLIENTES 2026")).FullName;
+    // Cada una con otro contenido: iguales serían la misma foto mandada dos veces.
+    static void PonerFotos(string carpeta, params string[] nombres) { foreach (var n in nombres) File.WriteAllBytes(Path.Combine(carpeta, n), [0xFF, 0xD8, .. System.Text.Encoding.ASCII.GetBytes(n)]); }
+    static string TextoDe(string ruta) { using var d = PdfDocument.Open(ruta); return string.Join(" / ", d.GetPages().Select(Palabras)); }
+    // El sueldo, su segunda hoja y el aguinaldo: los tres con el mismo nombre y el mismo mes, y cada uno con sus importes.
+    static (string, double, double)[] Con(string importes, (string, double, double)[] hoja) => [.. hoja, (importes, 40, 500)];
+    static (string, double, double)[] Sueldo(Empleado e) => Con("900.000,00 150.000,00", Recibo(e));
+    static (string, double, double)[] Segunda(Empleado e) => Con("12.345,67 900.000,00", [.. Recibo(e), ("HOJA 2 DE 2", 40, 90)]);
+    static (string, double, double)[] Aguinaldo(Empleado e) => Con("450.000,00 49.500,00", [.. Recibo(e), ("0820 SAC SEGUNDO SEMESTRE", 40, 600)]);
+
+    [Theory] [InlineData(true)] [InlineData(false)]
+    public async Task Arr_02_el_consolidado_lleva_las_dos_hojas(bool enFotos)
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", false);
+            Pdf(Path.Combine(Mes(cliente), "PEREZ JUAN RECIBOS 10 2026.PDF"), Sueldo(Gomez), Segunda(Gomez), Sueldo(Rojas));
+            var t = new Dictionary<string, string>();
+            if (enFotos)
+            {
+                PonerFotos(Firmados(cliente), "g1.jpeg", "g2.jpeg", "r1.jpeg", "r1 de nuevo.jpeg");
+                t = new() { ["g1.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026", ["g2.jpeg"] = $"HOJA 2 CUIL {Gomez.Cuil} 10/2026", ["r1.jpeg"] = $"CUIL {Rojas.Cuil} 10/2026", ["r1 de nuevo.jpeg"] = $"CUIL {Rojas.Cuil} 10/2026" };
+            }
+            else Escaneo(Path.Combine(Firmados(cliente), "todos.pdf"), $"CUIL {Gomez.Cuil} 10/2026", $"HOJA 2 CUIL {Gomez.Cuil} 10/2026", $"CUIL {Rojas.Cuil} 10/2026");
+            var m = new Memoria(Path.Combine(raiz, "m.json"));
+            var r = await Rev(cliente, 10, Lee(t), m);
+            Assert.Empty(r.ParaMirar);
+            var c = Clientes.Planear(r, new HashSet<string>()).Single(e => e.Accion == Accion.Consolidado);
+            Assert.Equal(3, c.Hojas.Count); // las dos de Gómez y una de Rojas, aunque su foto llegó dos veces
+            await Guardar(r, Clientes.Planear(r, new HashSet<string>()));
+            r = await Rev(cliente, 10, Lee(t), m);
+            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>()), e => e.Accion == Accion.Consolidado);
+            Assert.Empty(r.ParaMirar);
+            // Borrado, se rehace entero con lo que hay en la carpeta.
+            File.Delete(c.Ruta);
+            r = await Rev(cliente, 10, Lee(t), m);
+            Assert.Equal(3, Clientes.Planear(r, new HashSet<string>()).Single(e => e.Accion == Accion.Consolidado).Hojas.Count);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_02b_avisa_la_hoja_que_llega_despues()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", false);
+            Pdf(Path.Combine(Mes(cliente), "PEREZ JUAN RECIBOS 10 2026.PDF"), Sueldo(Gomez), Segunda(Gomez));
+            var leer = Lee(new() { ["h1.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026", ["h2.jpeg"] = $"HOJA 2 CUIL {Gomez.Cuil} 10/2026" });
+            var m = new Memoria(Path.Combine(raiz, "m.json"));
+            PonerFotos(Firmados(cliente), "h1.jpeg");
+            var r = await Rev(cliente, 10, leer, m);
+            Assert.Equal("GOMEZ LUCIA: tiene 2 hojas para firmar y llegó 1 firmada", Assert.Single(r.ParaMirar));
+            await Guardar(r, Clientes.Planear(r, new HashSet<string>()));
+            PonerFotos(Firmados(cliente), "h2.jpeg");
+            r = await Rev(cliente, 10, leer, m);
+            Assert.StartsWith("GOMEZ LUCIA: llegó otra hoja después de guardar su recibo", Assert.Single(r.ParaMirar));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Un cliente con el sueldo y el aguinaldo del mes en dos PDF, como los arma el estudio, y los tres primeros en los dos.
+    static (string Cliente, string Sueldos, string Sac) ConAguinaldo(string raiz, string nombre = "PEREZ JUAN")
+    {
+        var cliente = Cliente(raiz, nombre, false);
+        var (sueldos, sac) = (Path.Combine(Mes(cliente), $"{nombre} RECIBOS 10 2026.PDF"), Path.Combine(Mes(cliente), $"{nombre} RECIBOS SAC 10 2026.PDF"));
+        Pdf(sueldos, Sueldo(Gomez), Sueldo(Rojas), Sueldo(Lopez)); Pdf(sac, Aguinaldo(Lopez), Aguinaldo(Gomez), Aguinaldo(Rojas));
+        return (cliente, sueldos, sac);
+    }
+    // Cómo lee el OCR una foto del sueldo y una del aguinaldo.
+    static string FotoSueldo(Empleado e) => $"CUIL {e.Cuil} PERIODO DE PAGO 10/2026 1502 PRESENTISMO 900.000,00";
+    static string FotoAguinaldo(Empleado e) => $"CUIL {e.Cuil} PERIODO DE PAGO 10/2026 0820 SAC SEGUNDO SEMESTRE 450.000,00";
+    static string Estado(Revision r) => string.Join(", ", r.Renglones.Where(x => x.Firma != Firma.Falta || x.SinFirmar.Count > 0).Select(x => $"{x.Titulo} {x.Firma}"));
+
+    [Fact] public async Task Arr_03a_el_aguinaldo_es_otro_recibo()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var (cliente, sueldos, sac) = ConAguinaldo(raiz);
+            // Gómez mandó los dos; López, solo el aguinaldo; Rojas, ninguno.
+            PonerFotos(Firmados(cliente), "g1.jpeg", "g2.jpeg", "l1.jpeg");
+            var leer = Lee(new() { ["g1.jpeg"] = FotoSueldo(Gomez), ["g2.jpeg"] = FotoAguinaldo(Gomez), ["l1.jpeg"] = FotoAguinaldo(Lopez) });
+            var m = new Memoria(Path.Combine(raiz, "m.json"));
+            var r = await Rev(cliente, 10, leer, m);
+            Assert.Equal("GOMEZ LUCIA Firmado, GOMEZ LUCIA · aguinaldo Firmado, ROJAS PABLO Falta, ROJAS PABLO · aguinaldo Falta, LOPEZ ANA Falta, LOPEZ ANA · aguinaldo Firmado", Estado(r));
+            Assert.Empty(r.ParaMirar);
+            // La nómina tiene cuatro: el que no tiene ningún recibo del mes falta una sola vez.
+            Assert.Equal(4, r.Faltan);
+            Assert.Contains("(4 empleados)", Clientes.Lista(r));
+            Assert.Contains($"ROJAS PABLO · aguinaldo · CUIL {Rojas.Cuil}", Clientes.Lista(r));
+            Assert.Equal(new[] { Gomez, Rojas, Lopez, Ruiz }.Select(x => x.Cuil).Order(), Planilla.Armar(r).Filas.Select(x => x.Cuil).Order());
+            // Cada uno se elige por separado para las iniciales, y se guarda con su nombre.
+            var plan = Clientes.Planear(r, new HashSet<string> { Rojas.Cuil, $"{Rojas.Cuil} SAC" });
+            Assert.Equal(["GOMEZ LUCIA 10 2026.pdf", "GOMEZ LUCIA SAC 10 2026.pdf", "LOPEZ ANA SAC 10 2026.pdf"],
+                plan.Where(e => e.Accion == Accion.Corregido).Select(e => Path.GetFileName(e.Ruta)).Order());
+            Assert.Equal([("ROJAS PABLO 10 2026.pdf", sueldos), ("ROJAS PABLO SAC 10 2026.pdf", sac)],
+                plan.Where(e => e.Accion == Accion.Iniciales).Select(e => (Path.GetFileName(e.Ruta), Assert.Single(e.Hojas).Ruta)).Order());
+            // Un solo consolidado con todos: primero los sueldos y después los aguinaldos, cada uno en el orden de su PDF.
+            var c = plan.Single(e => e.Accion == Accion.Consolidado);
+            Assert.Equal(["g1.jpeg", Path.GetFileName(sueldos), "l1.jpeg", "g2.jpeg", Path.GetFileName(sac)], c.Hojas.Select(h => Path.GetFileName(h.Ruta)));
+            await Guardar(r, plan);
+            // Lo guardado se reconoce sin leer nada, y después se le suma lo que faltaba.
+            r = await Rev(cliente, 10, leer, m);
+            Assert.Equal("GOMEZ LUCIA Firmado, GOMEZ LUCIA · aguinaldo Firmado, ROJAS PABLO ConIniciales, ROJAS PABLO · aguinaldo ConIniciales, LOPEZ ANA Falta, LOPEZ ANA · aguinaldo Firmado", Estado(r));
+            Assert.Empty(r.ParaMirar);
+            Assert.DoesNotContain(Clientes.Planear(r, new HashSet<string>()), e => e.Accion != Accion.Lista);
+            PonerFotos(Firmados(cliente), "l2.jpeg");
+            r = await Rev(cliente, 10, Lee(new() { ["l2.jpeg"] = FotoSueldo(Lopez) }), m);
+            plan = Clientes.Planear(r, new HashSet<string>());
+            Assert.Equal(["LOPEZ ANA 10 2026.pdf"], plan.Where(e => e.Accion == Accion.Corregido).Select(e => Path.GetFileName(e.Ruta)));
+            Assert.Equal(["l2.jpeg"], plan.Single(e => e.Accion == Accion.Consolidado).Hojas.Select(h => Path.GetFileName(h.Ruta)));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Lo que ya está guardado en la carpeta de los firmados alcanza para saber cuál es cuál, aunque se borren las fotos.
+    [Fact] public async Task Arr_03d_lo_guardado_dice_si_es_el_aguinaldo()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var (cliente, sueldos, _) = ConAguinaldo(raiz);
+            PonerFotos(Firmados(cliente), "g.jpeg", "l.jpeg");
+            var leer = Lee(new() { ["g.jpeg"] = FotoSueldo(Gomez), ["l.jpeg"] = FotoAguinaldo(Lopez) });
+            var r = await Rev(cliente, 10, leer, new Memoria(Path.Combine(raiz, "m.json")));
+            await Guardar(r, Clientes.Planear(r, new HashSet<string>()));
+            File.Delete(Path.Combine(Firmados(cliente), "g.jpeg")); File.Delete(Path.Combine(Firmados(cliente), "l.jpeg"));
+            const string Quedan = "GOMEZ LUCIA Firmado, GOMEZ LUCIA · aguinaldo Falta, ROJAS PABLO Falta, ROJAS PABLO · aguinaldo Falta, LOPEZ ANA Falta, LOPEZ ANA · aguinaldo Firmado";
+            Assert.Equal(Quedan, Estado(await Rev(cliente, 10, Lee([]), new Memoria(Path.Combine(raiz, "m2.json")))));
+            // Y solo con el consolidado.
+            foreach (var f in Directory.GetFiles(Firmados(cliente), "*2026.pdf").Where(f => !f.Contains("RECIBOS FIRMADOS 10"))) File.Delete(f);
+            Assert.Equal(Quedan, Estado(await Rev(cliente, 10, Lee([]), new Memoria(Path.Combine(raiz, "m3.json")))));
+            // Sin los sueldos sin firmar, el firmado de Gómez sigue siendo el del sueldo.
+            File.Delete(sueldos);
+            Assert.StartsWith("GOMEZ LUCIA Firmado, GOMEZ LUCIA · aguinaldo Falta", Estado(await Rev(cliente, 10, Lee([]), new Memoria(Path.Combine(raiz, "m4.json")))));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Los clientes mandan el sueldo y el aguinaldo cuando quieren: en dos escaneos, o uno hoy y otro la semana que viene.
+    [Fact] public async Task Arr_03e_el_consolidado_junta_los_dos_escaneos()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var (cliente, _, _) = ConAguinaldo(raiz);
+            Escaneo(Path.Combine(Firmados(cliente), "a.pdf"), FotoAguinaldo(Gomez), FotoAguinaldo(Rojas), FotoAguinaldo(Lopez));
+            var m = new Memoria(Path.Combine(raiz, "m.json"));
+            var r = await Rev(cliente, 10, Lee([]), m);
+            await Guardar(r, Clientes.Planear(r, new HashSet<string>()));
+            Escaneo(Path.Combine(Firmados(cliente), "s.pdf"), FotoSueldo(Gomez), FotoSueldo(Rojas), FotoSueldo(Lopez));
+            r = await Rev(cliente, 10, Lee([]), m);
+            Assert.Equal(1, r.Faltan); // Ruiz, que no tiene ningún recibo del mes
+            var plan = Clientes.Planear(r, new HashSet<string>());
+            Assert.Equal([("s.pdf", 1), ("s.pdf", 2), ("s.pdf", 3)], plan.Single(e => e.Accion == Accion.Consolidado).Hojas.Select(h => (Path.GetFileName(h.Ruta), h.Hoja)));
+            await Guardar(r, plan);
+            using (var d = PdfDocument.Open(plan.Single(e => e.Accion == Accion.Consolidado).Ruta)) Assert.Equal(6, d.NumberOfPages);
+            Assert.DoesNotContain(Clientes.Planear(await Rev(cliente, 10, Lee([]), m), new HashSet<string>()), e => e.Accion != Accion.Lista);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Bajados en días distintos, o mezclados con los del mes siguiente: cada uno a su PDF. Con un solo nombre para los dos, el
+    // segundo iba a REVISAR.
+    [Fact] public async Task Arr_03g_en_Descargas_y_desde_otro_mes_cada_uno_a_su_PDF()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            var (cliente, _, _) = ConAguinaldo(clientes);
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            var leer = Lee(new() { ["g sac.jpeg"] = FotoAguinaldo(Gomez), ["g.jpeg"] = FotoSueldo(Gomez), ["r sac.jpeg"] = FotoAguinaldo(Rojas), ["r.jpeg"] = FotoSueldo(Rojas) });
+            var m = new Memoria(Path.Combine(raiz, "m.json"));
+            foreach (var foto in new[] { "g sac.jpeg", "g.jpeg" })
+            {
+                PonerFotos(d, foto);
+                var b = await RevisarBajados(d, clientes, leer, m);
+                Assert.Empty(b.SinUbicar);
+                foreach (var e in Descargas.Planear(b)) await Descargas.Escribir(e, b, Blanca);
+            }
+            string[] deGomez = ["GOMEZ LUCIA 10 2026.pdf", "GOMEZ LUCIA SAC 10 2026.pdf"], deRojas = ["ROJAS PABLO 10 2026.pdf", "ROJAS PABLO SAC 10 2026.pdf"];
+            Assert.Equal(deGomez, Directory.GetFiles(Firmados(cliente)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            Assert.Equal(["g sac.jpeg", "g.jpeg"], Directory.GetFiles(Path.Combine(d, Descargas.Acomodados)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+            var nov = Path.Combine(Path.GetDirectoryName(Mes(cliente))!, "PEREZ JUAN SUELDOS NOVIEMBRE 2026");
+            var firmados = Directory.CreateDirectory(Path.Combine(nov, "RECIBOS FIRMADOS NOVIEMBRE")).FullName;
+            Pdf(Path.Combine(nov, "PEREZ JUAN SUSS NOMINA 11 2026.pdf"), DelPeriodo("11/2026", Nomina(Gomez, Rojas)));
+            PonerFotos(firmados, "g sac.jpeg", "r sac.jpeg", "r.jpeg");
+            var r = await Rev(cliente, 11, leer, new Memoria(Path.Combine(raiz, "m11.json")));
+            Assert.Equal([(deGomez[1], true), (deRojas[0], false), (deRojas[1], false)],
+                r.ALlevar.Select(l => (l.Archivo, l.EnSuCarpeta)).OrderBy(x => x.Archivo, StringComparer.Ordinal));
+            await Guardar(r, Clientes.Planear(r, new HashSet<string>(), MalUbicados(r)));
+            Assert.Equal([.. deGomez, .. deRojas], Directory.GetFiles(Firmados(cliente)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            Assert.Empty(Directory.GetFiles(firmados, "*.jpeg")); // los tres, aparte en «MAL UBICADOS»
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Theory]
+    [InlineData("REMUNERATIVO 0820 SAC SEGUNDO SEMESTRE $ 450.000,00", true)]
+    [InlineData("0821 SAC NO REMUNERATIVO", true)]
+    [InlineData("Aguinaldo", true)]
+    [InlineData("0820 SAC PROPORCIONAL 0900 VACACIONES NO GOZADAS", false)] // la liquidación final
+    [InlineData("1502 Presentismo", false)]
+    [InlineData("ISAAC SACHI, ENVASACADO", null)]
+    public void Reconoce_el_aguinaldo(string texto, bool? es) => Assert.Equal(es, Recibos.EsAguinaldo(texto));
+
+    // Una foto donde no se leen las palabras: por los importes, y si tampoco se leen, el sueldo.
+    [Theory]
+    [InlineData("450,000.00 49 500,00", true)]
+    [InlineData("900.000,00 49.500,00 150.000,00", false)]
+    [InlineData("borrosa", false)]
+    public void El_aguinaldo_tambien_se_reconoce_por_los_importes(string leido, bool es)
+    {
+        Hallazgo Hoja(string ruta, string texto) => new(ruta, 1, new(texto));
+        Hallazgo[] sinFirmar = [Hoja("RECIBOS SAC 12 2026.PDF", "450.000,00 49.500,00"), Hoja("RECIBOS 12 2026.PDF", "900.000,00 150.000,00")];
+        Assert.Equal(es, Clientes.DelSac(Hoja("foto.jpeg", leido), sinFirmar));
+        Assert.False(Clientes.DelSac(Hoja("foto.jpeg", "0820 SAC SEGUNDO SEMESTRE"), [sinFirmar[1]])); // sin aguinaldo sin firmar, no hay renglón adonde vaya
+    }
+
+    // Uno corregido repite casi todos los importes del anterior: ni pide dos firmas ni Separar lo guarda al lado.
+    [Fact] public async Task Arr_03f_el_recibo_corregido_es_el_mismo()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", false);
+            var todos = Path.Combine(Mes(cliente), "PEREZ JUAN RECIBOS 10 2026.PDF");
+            var corregido = Path.Combine(Mes(cliente), "GOMEZ LUCIA CORREGIDO 10 2026.PDF");
+            Pdf(todos, Con("900.000,00 150.000,00 99.000,00", Recibo(Gomez)), Sueldo(Rojas), Sueldo(Lopez));
+            Pdf(corregido, Con("900.000,00 150.000,00 88.000,00", Recibo(Gomez)));
+            PonerFotos(Firmados(cliente), "g.jpeg");
+            var r = await Rev(cliente, 10, Lee(new() { ["g.jpeg"] = FotoSueldo(Gomez) }), new Memoria(Path.Combine(raiz, "m.json")));
+            Assert.Empty(r.ParaMirar);
+            var sep = Directory.CreateDirectory(Path.Combine(raiz, "sep")).FullName;
+            Task<Resultado> Separar(string pdf) => Recibos.Procesar([pdf], null, _ => { }, sep, iniciales: false);
+            Assert.Equal(3, (await Separar(todos)).Creados.Count);
+            var otra = await Separar(corregido);
+            Assert.Equal((0, 1, 0), (otra.Creados.Count, otra.YaEstaban.Count, otra.Combinados.Count));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Lo que Separar deja en la carpeta del mes (sueltos y combinado, con iniciales y sin) es el mismo recibo: no pide más firmas.
+    [Theory] [InlineData(true)] [InlineData(false)]
+    public async Task Arr_03b_las_copias_del_recibo_no_piden_mas_firmas(bool iniciales)
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", false);
+            var todos = Path.Combine(Mes(cliente), "PEREZ JUAN RECIBOS 10 2026.PDF");
+            Pdf(todos, Sueldo(Gomez), Sueldo(Rojas), Sueldo(Lopez));
+            var r0 = await Recibos.Procesar([todos], null, _ => { }, iniciales: iniciales);
+            Assert.Equal((3, 1), (r0.Creados.Count, r0.Combinados.Count));
+            var leer = Lee(new() { ["g.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026", ["g de nuevo.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026" });
+            var m = new Memoria(Path.Combine(raiz, "m.json"));
+            PonerFotos(Firmados(cliente), "g.jpeg");
+            var r = await Rev(cliente, 10, leer, m);
+            Assert.True(r.Renglones[0].SinFirmar.Count >= 3);
+            Assert.Empty(r.ParaMirar);
+            await Guardar(r, Clientes.Planear(r, new HashSet<string>()));
+            // Ni avisa por la misma hoja mandada otra vez.
+            PonerFotos(Firmados(cliente), "g de nuevo.jpeg");
+            Assert.Empty((await Rev(cliente, 10, leer, m)).ParaMirar);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Theory] [InlineData(true)] [InlineData(false)]
+    public async Task Arr_03c_Separar_guarda_el_aguinaldo_al_lado_del_sueldo(bool iniciales)
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var (sueldos, sac) = (Path.Combine(raiz, "sueldos.pdf"), Path.Combine(raiz, "aguinaldo.pdf"));
+            Pdf(sueldos, Sueldo(Gomez), Sueldo(Rojas)); Pdf(sac, Aguinaldo(Gomez), Aguinaldo(Rojas));
+            Task<Resultado> Separar(string pdf) => Recibos.Procesar([pdf], null, _ => { }, iniciales: iniciales);
+            Assert.Equal(2, (await Separar(sueldos)).Creados.Count);
+            var r = await Separar(sac);
+            Assert.Equal(["GOMEZ LUCIA 10 2026 (2).pdf", "ROJAS PABLO 10 2026 (2).pdf"], r.Creados.Select(Path.GetFileName).Order());
+            Assert.Empty(r.YaEstaban);
+            Assert.All(r.Creados, f => Assert.Contains("SAC SEGUNDO SEMESTRE", TextoDe(f)));
+            using (var d = PdfDocument.Open(Assert.Single(r.Combinados))) Assert.Equal(4, d.NumberOfPages);
+            // Otra vez los mismos dos: ya están, y el combinado no se toca.
+            foreach (var pdf in new[] { sueldos, sac })
+            {
+                r = await Separar(pdf);
+                Assert.Equal((0, 2, 0), (r.Creados.Count, r.YaEstaban.Count, r.Combinados.Count));
+            }
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_04_lo_que_no_es_un_recibo_no_cuenta()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", false);
+            Pdf(Path.Combine(Firmados(cliente), "certificado ART.pdf"), [("CERTIFICADO DE COBERTURA", 40, 800), .. new[] { Gomez, Rojas, Lopez, Ruiz }.Select((e, i) => (e.Cuil, 40.0, 740.0 - i * 12))]);
+            Pdf(Path.Combine(Firmados(cliente), "otra bajada.pdf"), Nomina(Gomez));
+            PonerFotos(Firmados(cliente), "dni.jpeg", "reposo.jpeg", "firmado.jpeg");
+            var r = await Rev(cliente, 10, Lee(new() { ["dni.jpeg"] = $"DOCUMENTO NACIONAL DE IDENTIDAD {Gomez.Cuil}", ["reposo.jpeg"] = $"CERTIFICADO MEDICO {Lopez.Cuil}", ["firmado.jpeg"] = $"CUIL {Rojas.Cuil} 10/2026" }), new Memoria(Path.Combine(raiz, "m.json")));
+            Assert.Equal([Firma.Falta, Firma.Firmado, Firma.Falta, Firma.Falta], r.Renglones.Select(x => x.Firma));
+            Assert.Equal(4, r.ParaMirar.Count);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_05_lo_que_separa_la_app_sin_iniciales_no_esta_firmado()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            var perez = Cliente(clientes, "PEREZ JUAN", false);
+            var sep = Directory.CreateDirectory(Path.Combine(raiz, "sep")).FullName;
+            var r0 = await Recibos.Procesar([Path.Combine(Mes(perez), "PEREZ JUAN RECIBOS 10 2026.PDF")], null, _ => { }, sep, iniciales: false);
+            foreach (var f in r0.Creados.Concat(r0.Combinados)) File.Copy(f, Path.Combine(Firmados(perez), "copia " + Path.GetFileName(f)));
+            var r = await Rev(perez, 10, Lee([]), new Memoria(Path.Combine(raiz, "m.json")));
+            Assert.All(r.Renglones, x => Assert.Equal(Firma.Falta, x.Firma));
+            // Un escaneo firmado que se separó con la app sí es el firmado.
+            foreach (var f in Directory.GetFiles(Firmados(perez))) File.Delete(f);
+            var b = new PdfDocumentBuilder(); var fuente = b.AddStandard14Font(Standard14Font.Helvetica);
+            var p = b.AddPage(PageSize.A4); p.AddJpeg(Convert.FromBase64String(Jpeg), new PdfRectangle(0, 0, 595, 842));
+            foreach (var (t, x, y) in Recibo(Gomez)) p.AddText(t, 8, new PdfPoint(x, y), fuente);
+            var escaneado = Path.Combine(raiz, "escaneado.pdf"); File.WriteAllBytes(escaneado, b.Build());
+            r0 = await Recibos.Procesar([escaneado], null, _ => { }, Directory.CreateDirectory(Path.Combine(raiz, "sep2")).FullName, iniciales: false);
+            File.Copy(r0.Creados.Single(), Path.Combine(Firmados(perez), "g.pdf"));
+            r = await Rev(perez, 10, Lee([]), new Memoria(Path.Combine(raiz, "m2.json")));
+            Assert.Equal(Firma.Firmado, r.Renglones[0].Firma);
+            // Y la copia con iniciales, por Descargas, no se archiva como firmada.
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            b = new PdfDocumentBuilder(); b.DocumentInformation.Keywords = $"{Rojas.Cuil} 10/2026 iniciales";
+            fuente = b.AddStandard14Font(Standard14Font.Helvetica); p = b.AddPage(PageSize.A4);
+            foreach (var (t, x, y) in Recibo(Rojas)) p.AddText(t, 8, new PdfPoint(x, y), fuente);
+            File.WriteAllBytes(Path.Combine(d, "x.pdf"), b.Build());
+            var ba = await RevisarBajados(d, clientes, Lee([]), new Memoria(Path.Combine(raiz, "m3.json")));
+            Assert.Equal("es la copia con las iniciales del estudio, no el firmado", Assert.Single(ba.SinUbicar).PorQue);
+            Assert.Empty(ba.Acomodos);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_06_el_firmado_que_llega_tarde_va_al_lado_de_la_copia_con_iniciales()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", false);
+            var sep = Path.Combine(Path.GetDirectoryName(Mes(cliente))!, "PEREZ JUAN SUELDOS SEPTIEMBRE 2026");
+            Directory.CreateDirectory(Path.Combine(sep, "SUSS Y SIND"));
+            Pdf(Path.Combine(sep, "SUSS Y SIND", "PEREZ JUAN SUSS NOMINA 09 2026.pdf"), DelPeriodo("09/2026", Nomina(Gomez, Rojas)));
+            Pdf(Path.Combine(sep, "PEREZ JUAN RECIBOS 09 2026.PDF"), DelPeriodo("09/2026", Recibo(Gomez)), DelPeriodo("09/2026", Recibo(Rojas)));
+            var (m9, m10) = (new Memoria(Path.Combine(raiz, "m9.json")), new Memoria(Path.Combine(raiz, "m10.json")));
+            var leer = Lee(new() { ["tarde.jpeg"] = $"CUIL {Gomez.Cuil} PERIODO DE PAGO 09/2026" });
+            var rs = await Rev(cliente, 9, leer, m9);
+            await Guardar(rs, Clientes.Planear(rs, new HashSet<string> { Gomez.Cuil }));
+            PonerFotos(Firmados(cliente), "tarde.jpeg");
+            var r = await Rev(cliente, 10, leer, m10);
+            Assert.Equal(ConMalUbicado.Llevar, Clientes.QueHacer(r, r.OtrosMeses.Single().Hoja.Ruta));
+            await Guardar(r, Clientes.Planear(r, new HashSet<string>(), MalUbicados(r)));
+            rs = await Rev(cliente, 9, leer, m9);
+            Assert.Equal(Firma.Firmado, rs.Renglones[0].Firma);
+            // Con el firmado ya en su mes, la misma foto otra vez no se vuelve a llevar.
+            PonerFotos(Firmados(cliente), "tarde.jpeg");
+            r = await Rev(cliente, 10, leer, new Memoria(Path.Combine(raiz, "m10b.json")));
+            Assert.Equal(ConMalUbicado.Quitar, Clientes.QueHacer(r, r.OtrosMeses.Single().Hoja.Ruta));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_07_dos_papeles_distintos_se_guardan_los_dos()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            var perez = Cliente(clientes, "PEREZ JUAN", false);
+            var suss = Path.Combine(Mes(perez), "SUSS Y SIND");
+            static (string, double, double)[] Vep(string periodo, string importe, string impreso = "01/12/2026 10:15") => [("VEP Volante Electronico de Pago", 40, 800), ("Tipo de Pago: Empleadores SICOSS - Saldo DJ", 40, 788),
+                ($"CUIT: {Empleador}", 40, 776), ($"Periodo: {periodo}", 40, 764), ($"Importe total a pagar: $ {importe}", 40, 740), ($"Impreso {impreso}", 40, 700)];
+            static (string, double, double)[] Consulta(string periodo, params Empleado[] es) => [("CONSULTA DE NOMINA", 40, 820), .. DelPeriodo(periodo, Nomina(es))];
+            Pdf(Path.Combine(suss, "PEREZ JUAN SUSS VEP 10 2026.pdf"), Vep("2026-10", "3.400.000,00"));
+            Pdf(Path.Combine(suss, "PEREZ JUAN SUSS NOMINA 10 2026.pdf"), Consulta("10/2026", Gomez, Rojas, Lopez, Ruiz));
+            var nov = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Mes(perez))!, "PEREZ JUAN SUELDOS NOVIEMBRE 2026")).FullName;
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            Pdf(Path.Combine(d, "vep 1.pdf"), Vep("2026-11", "3.500.000,00")); Pdf(Path.Combine(d, "vep 2.pdf"), Vep("2026-11", "180.000,00"));
+            Pdf(Path.Combine(d, "vep 1 otra vez.pdf"), Vep("2026-11", "3.500.000,00", "02/12/2026 18:40"));
+            Pdf(Path.Combine(d, "nomina 1.pdf"), Consulta("11/2026", Gomez, Rojas)); Pdf(Path.Combine(d, "nomina 2.pdf"), Consulta("11/2026", Lopez, Ruiz));
+            var m = new Memoria(Path.Combine(raiz, "m.json"));
+            var b = await RevisarBajados(d, clientes, Lee([]), m, 12);
+            foreach (var e in Descargas.Planear(b)) await Descargas.Escribir(e, b, Blanca);
+            Assert.Equal(["PEREZ JUAN SUSS NOMINA 11 2026 (2).pdf", "PEREZ JUAN SUSS NOMINA 11 2026.pdf", "PEREZ JUAN SUSS VEP 11 2026 (2).pdf", "PEREZ JUAN SUSS VEP 11 2026.pdf"],
+                Directory.GetFiles(nov, "*.pdf", SearchOption.AllDirectories).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            var rn = await Rev(perez, 11, Lee([]), new Memoria(Path.Combine(raiz, "m11.json")));
+            Assert.Equal(4, rn.Renglones.Count);
+            // Otro día se bajan de nuevo un VEP y una nómina (con otra hora de impresión), y un VEP más: solo ese es nuevo.
+            foreach (var f in Directory.GetFiles(d)) File.Delete(f);
+            Pdf(Path.Combine(d, "vep de nuevo.pdf"), Vep("2026-11", "180.000,00", "09/12/2026 08:05"));
+            Pdf(Path.Combine(d, "nomina de nuevo.pdf"), [.. Consulta("11/2026", Lopez, Ruiz), ("09/12/2026 08:06:41", 40, 60)]);
+            Pdf(Path.Combine(d, "vep 3.pdf"), Vep("2026-11", "77.000,00"));
+            b = await RevisarBajados(d, clientes, Lee([]), m, 12);
+            Assert.Equal(["nomina de nuevo.pdf", "vep de nuevo.pdf"], b.Papeles.Where(p => p.EnSuCarpeta).Select(p => Path.GetFileName(p.Original)).Order(StringComparer.Ordinal));
+            Assert.Equal("PEREZ JUAN SUSS VEP 11 2026 (3).pdf", Path.GetFileName(b.Papeles.Single(p => !p.EnSuCarpeta).Destino));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_08_dos_que_se_llaman_igual()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            var perez = Cliente(clientes, "PEREZ JUAN", false);
+            var hijo = Rojas with { Nombre = Gomez.Nombre };
+            Pdf(Path.Combine(Mes(perez), "SUSS Y SIND", "PEREZ JUAN SUSS NOMINA 10 2026.pdf"), Nomina(Gomez, hijo, Lopez));
+            Pdf(Path.Combine(Mes(perez), "PEREZ JUAN RECIBOS 10 2026.PDF"), Recibo(Gomez), Recibo(hijo), Recibo(Lopez));
+            var leer = Lee(new() { ["una.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026", ["otra.jpeg"] = $"CUIL {hijo.Cuil} 10/2026", ["l.jpeg"] = $"CUIL {Lopez.Cuil} 10/2026" });
+            string[] esperados = [$"GOMEZ LUCIA {Gomez.Cuil} 10 2026.pdf", $"GOMEZ LUCIA {hijo.Cuil} 10 2026.pdf", "LOPEZ ANA 10 2026.pdf"];
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            PonerFotos(d, "una.jpeg", "otra.jpeg", "l.jpeg");
+            var b = await RevisarBajados(d, clientes, leer, new Memoria(Path.Combine(raiz, "m.json")));
+            foreach (var e in Descargas.Planear(b)) await Descargas.Escribir(e, b, Blanca);
+            Assert.Equal(esperados.Order(StringComparer.Ordinal), Directory.GetFiles(Firmados(perez)).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            foreach (var f in Directory.GetFiles(Firmados(perez))) File.Delete(f);
+            PonerFotos(Firmados(perez), "una.jpeg", "otra.jpeg", "l.jpeg");
+            var r = await Rev(perez, 10, leer, new Memoria(Path.Combine(raiz, "m2.json")));
+            Assert.Equal(esperados.Order(StringComparer.Ordinal), Clientes.Planear(r, new HashSet<string>()).Where(e => e.Accion == Accion.Corregido).Select(e => Path.GetFileName(e.Ruta)).Order(StringComparer.Ordinal));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_09_si_no_se_pudo_guardar_el_original_se_queda()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            Cliente(clientes, "PEREZ JUAN", false);
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            PonerFotos(d, "gomez.jpeg");
+            var b = await RevisarBajados(d, clientes, Lee(new() { ["gomez.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026" }), new Memoria(Path.Combine(raiz, "m.json")));
+            var plan = Descargas.Planear(b);
+            var destino = plan.Single(p => p.Accion == Accion.ASuMes).Ruta;
+            // Otra PC guarda uno con ese nombre entre la revisión y el guardado.
+            Directory.CreateDirectory(Path.GetDirectoryName(destino)!); File.WriteAllText(destino, "de otra PC");
+            var fallas = 0;
+            foreach (var e in plan) try { await Descargas.Escribir(e, b, Blanca); } catch (IOException) { fallas++; }
+            Assert.Equal(2, fallas);
+            Assert.True(File.Exists(Path.Combine(d, "gomez.jpeg")));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_10_la_nomina_a_medias_no_es_un_mes_bueno()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = Cliente(raiz, "PEREZ JUAN", false);
+            Pdf(Path.Combine(Mes(cliente), "SUSS Y SIND", "PEREZ JUAN SUSS NOMINA 10 2026.pdf"), Nomina(Gomez, Rojas with { Cuil = "20-45678901-7" }, Lopez));
+            PonerFotos(Firmados(cliente), "g.jpeg", "l.jpeg");
+            var r = await Rev(cliente, 10, Lee(new() { ["g.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026", ["l.jpeg"] = $"CUIL {Lopez.Cuil} 10/2026" }), new Memoria(Path.Combine(raiz, "m.json")));
+            Assert.Equal(0, r.Faltan);
+            Assert.Contains("no pude leer bien el CUIL", Assert.Single(r.ParaMirar));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // No poder abrirla no es lo mismo que no tenerla: el cliente quedaba «sin nómina» y el cartel decía «Todos OK». La de otro mes sí es no tenerla.
+    [Fact] public async Task Arr_10b_la_nomina_que_no_se_puede_abrir()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cliente = OtroCliente(raiz, "PEREZ JUAN", Gomez);
+            var ruta = Path.Combine(Mes(cliente), "SUSS Y SIND", "PEREZ JUAN SUSS NOMINA 10 2026.pdf");
+            Task<Revision> Ahora() => Rev(cliente, 10, Lee([]), new Memoria(Path.Combine(raiz, "m.json")));
+            using (new FileStream(ruta, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.Equal("nómina: PEREZ JUAN SUSS NOMINA 10 2026.pdf: está abierto en otro programa o en otra PC", Assert.Single((await Ahora()).ParaMirar));
+            // El motivo se lee en castellano: lo tiene que entender quien va a bajarla de nuevo.
+            File.WriteAllText(ruta, "%PDF-1.4 cortado");
+            Assert.Equal("nómina: PEREZ JUAN SUSS NOMINA 10 2026.pdf: el PDF está dañado o a medio copiar", Assert.Single((await Ahora()).ParaMirar));
+            Pdf(ruta, DelPeriodo("09/2026", Nomina(Gomez)));
+            var r = await Ahora();
+            Assert.Null(r.Nomina);
+            Assert.Empty(r.ParaMirar);
+            Assert.Contains("es la nómina de 09/2026", Assert.Single(r.Avisos));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_11_la_revision_de_Separar()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var (rec, n1, n2) = (Path.Combine(raiz, "recibos.pdf"), Path.Combine(raiz, "nomina 1.pdf"), Path.Combine(raiz, "nomina 2.pdf"));
+            Pdf(rec, Recibo(Lopez), Recibo(Ruiz)); Pdf(n1, Nomina(Gomez, Rojas)); Pdf(n2, Nomina(Lopez, Ruiz));
+            var res = await Recibos.Procesar([rec, n1, n2], null, _ => { }, iniciales: false);
+            var carpetas = new[] { raiz }.Concat(Directory.GetDirectories(raiz)).ToList();
+            Assert.Equal(2, Recibos.Revisar(Recibos.Ultima(res.Nominas), carpetas).Count(x => x.Recibo is null));
+            var otra = Path.Combine(Directory.CreateDirectory(Path.Combine(raiz, "otro")).FullName, "nomina.pdf");
+            Pdf(otra, Nomina(Lopez).Select(x => x.Item1 == Empleador ? ("30-70000000-8", x.Item2, x.Item3) : x).ToArray());
+            Assert.Null(Recibos.Revisar((await Recibos.LeerNominaPdf(otra, null, _ => { }))!, carpetas)[0].Recibo);
+            var sola = Path.Combine(Directory.CreateDirectory(Path.Combine(raiz, "sola")).FullName, "nomina.pdf");
+            Pdf(sola, Nomina(Gomez));
+            Assert.Null(Recibos.Revisar((await Recibos.LeerNominaPdf(sola, null, _ => { }))!, [Path.GetDirectoryName(sola)!])[0].Recibo);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_12_un_archivo_tomado_no_frena_a_los_demas()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            var perez = Cliente(clientes, "PEREZ JUAN", false);
+            var o = Path.Combine(Mes(perez), "PEREZ JUAN RECIBOS 10 2026.PDF"); File.Copy(o, Path.Combine(Firmados(perez), "x.pdf"));
+            using (new FileStream(o, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) await Rev(perez, 10, Lee([]), new Memoria(Path.Combine(raiz, "m.json")));
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            Escaneo(Path.Combine(d, "gomez.pdf"), $"CUIL {Gomez.Cuil} PERIODO DE PAGO 10/2026");
+            var tomado = Path.Combine(Firmados(perez), "otro nombre.pdf"); File.Copy(Path.Combine(d, "gomez.pdf"), tomado); PonerFotos(d, "rojas.jpeg");
+            using (new FileStream(tomado, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.Equal(2, (await RevisarBajados(d, clientes, Lee(new() { ["rojas.jpeg"] = $"CUIL {Rojas.Cuil} 10/2026" }), new Memoria(Path.Combine(raiz, "m2.json")))).Acomodos.Count);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Theory] [InlineData("39/11/2026")] [InlineData("10/00/2026")] [InlineData("09/19/2026")]
+    public async Task Arr_13_una_fecha_que_no_existe_no_frena_la_carpeta(string fecha)
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            Cliente(clientes, "PEREZ JUAN", false);
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            Pdf(Path.Combine(d, "art.pdf"), Constancia(Empleador, fecha, "FED. PATRONAL", "3.069")); PonerFotos(d, "gomez.jpeg");
+            var b = await RevisarBajados(d, clientes, Lee(new() { ["gomez.jpeg"] = $"CUIL {Gomez.Cuil} 10/2026" }), new Memoria(Path.Combine(raiz, "m.json")), 12);
+            Assert.Single(b.Acomodos);
+            Assert.Equal("es una constancia de la ART, y no se lee su período", Assert.Single(b.SinUbicar).PorQue);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_14_un_PDF_danado_o_un_nombre_con_coma_no_frenan_la_tanda()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var (a, z) = (Path.Combine(raiz, "A.pdf"), Path.Combine(raiz, "Z.pdf"));
+            var sinComa = Recibo(Gomez).Select(x => x.Item1 == "GOMEZ, LUCIA" ? ("GOMEZ LUCIA", x.Item2, x.Item3) : x).ToArray();
+            Pdf(a, Recibo(Gomez), sinComa, Recibo(Lopez)); File.WriteAllText(z, "no soy un pdf");
+            var avisos = new List<string>();
+            var r = await Recibos.Procesar([z, a], null, avisos.Add, iniciales: false);
+            Assert.Equal(["GOMEZ LUCIA 10 2026.pdf", "LOPEZ ANA 10 2026.pdf"], r.Creados.Select(Path.GetFileName).Order());
+            Assert.StartsWith("⚠ Z.pdf: no lo pude abrir", Assert.Single(avisos, x => x.StartsWith('⚠')));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public void Arr_15_la_hoja_se_dibuja_del_disco()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var carpeta = Directory.CreateDirectory(Path.Combine(raiz, "MUÑOZ ÁNGEL · LIQUIDACIÓN")).FullName;
+            var (recibo, pesado) = (Path.Combine(carpeta, "señal.pdf"), Path.Combine(carpeta, "pesado.pdf"));
+            Pdf(recibo, Recibo(Gomez));
+            var enMemoria = Pdfium.Dibujar(File.ReadAllBytes(recibo), 0, 100, 1000).Pixeles;
+            Assert.Equal(enMemoria, Pdfium.Dibujar(recibo, 0, 100, 1000).Pixeles);
+            // Con una foto de 40 MB: si PDFium no abriera esa ruta (tiene acentos), se leería entera y se vería en la memoria pedida.
+            var b = new PdfDocumentBuilder();
+            b.AddPage(PageSize.A4).AddJpeg([.. Convert.FromBase64String(Jpeg), .. new byte[40 << 20]], new PdfRectangle(0, 0, 595, 842));
+            File.WriteAllBytes(pesado, b.Build());
+            Assert.True(new FileInfo(pesado).Length > 40 << 20);
+            var antes = GC.GetAllocatedBytesForCurrentThread();
+            Pdfium.Dibujar(pesado, 0, 100, 1000);
+            Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - antes, 0, 20 << 20);
+            // Una ruta más larga que las que abre PDFium se lee en la memoria, como antes.
+            var larga = Path.Combine(Directory.CreateDirectory(Path.Combine(carpeta, new string('x', 120), new string('y', 120))).FullName, "largo.pdf");
+            File.Copy(recibo, larga);
+            Assert.Equal(enMemoria, Pdfium.Dibujar(larga, 0, 100, 1000).Pixeles);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_16_una_falla_del_momento_se_prueba_de_nuevo()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var cl = Cliente(raiz, "PEREZ JUAN", false); PonerFotos(Firmados(cl), "borrosa.jpeg");
+            var m = new Memoria(Path.Combine(raiz, "m.json")); var leer = Lee(new() { ["borrosa.jpeg"] = "NO SE LEE" });
+            var r = await Rev(cl, 10, leer, m);
+            await Clientes.Profundizar(r, (_, _, _) => throw new OutOfMemoryException(), m, _ => { }, CancellationToken.None);
+            Assert.Single(Clientes.Dificiles(await Rev(cl, 10, leer, m)));
+            await Clientes.Profundizar(r, (_, _, _) => throw new InvalidDataException(), m, _ => { }, CancellationToken.None);
+            Assert.Empty(Clientes.Dificiles(await Rev(cl, 10, leer, m)));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Fact] public async Task Arr_17_con_la_nomina_recien_guardada_ubica_a_su_gente()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var clientes = Clientes26(raiz);
+            var perez = Cliente(clientes, "PEREZ JUAN", false);
+            var nov = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(Mes(perez))!, "PEREZ JUAN SUELDOS NOVIEMBRE 2026")).FullName;
+            var d = Directory.CreateDirectory(Path.Combine(raiz, "Descargas")).FullName;
+            Pdf(Path.Combine(Mes(perez), "SUSS Y SIND", "PEREZ JUAN SUSS NOMINA 10 2026.pdf"), [("CONSULTA DE NOMINA", 40, 820), .. Nomina(Gomez)]);
+            Pdf(Path.Combine(d, "nomina.pdf"), [("CONSULTA DE NOMINA", 40, 820), .. DelPeriodo("11/2026", Nomina(Gomez))]);
+            PonerFotos(d, "gomez.jpeg");
+            var (m, leer) = (new Memoria(Path.Combine(raiz, "m.json")), Lee(new() { ["gomez.jpeg"] = $"CUIL {Gomez.Cuil} 11/2026" }));
+            var b = await RevisarBajados(d, clientes, leer, m, 12);
+            Assert.Empty(b.Acomodos);
+            foreach (var e in Descargas.Planear(b)) await Descargas.Escribir(e, b, Blanca);
+            Assert.Single((await RevisarBajados(d, clientes, leer, m, 12)).Acomodos);
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    [Theory] [InlineData("PEREZ, JUAN CARLOS", "P.J.C.")] [InlineData("D'ANGELO, MARIA", "D.M.")] [InlineData("VEGA-LOPEZ, ANA", "V.A.")] [InlineData("PEREZ, JUAN (H)", "P.J.")]
+    public void Arr_18_iniciales(string nombre, string iniciales) => Assert.Equal(iniciales, Recibos.Iniciales(nombre));
+
+    [Fact] public void Arr_19_el_programa_nunca_queda_sin_su_exe()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var (exe, nuevo) = (Path.Combine(raiz, "app.exe"), Path.Combine(raiz, "app.exe.nuevo"));
+            File.WriteAllText(exe, "uno"); File.WriteAllText(nuevo, "dos");
+            Actualizador.Cambiar(exe, nuevo);
+            Assert.Equal(("dos", "uno", false), (File.ReadAllText(exe), File.ReadAllText(exe + ".old"), File.Exists(nuevo)));
+            Assert.ThrowsAny<IOException>(() => Actualizador.Cambiar(exe, nuevo)); // el nuevo ya no está
+            Assert.Equal("dos", File.ReadAllText(exe));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
+
+    // Aparte y sin meter en la prueba: si no, el compilador deja viva la vista previa hasta el final.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static WeakReference Animado()
+    {
+        var vistaPrevia = new byte[5_500_000];
+        Resorte.Animar((new object(), "alto"), 1, _ => GC.KeepAlive(vistaPrevia), desde: 0);
+        for (var i = 0; i < 3000; i++) Resorte.Paso(1 / 60.0);
+        return new WeakReference(vistaPrevia);
+    }
+
+    [Fact] public void Arr_20_lo_que_se_descarta_se_suelta()
+    {
+        var queda = Animado();
+        for (var i = 0; i < 3; i++) { GC.Collect(2, GCCollectionMode.Forced, true, true); GC.WaitForPendingFinalizers(); }
+        Assert.False(queda.IsAlive);
+        // Y lo que sigue en pantalla sigue desde donde estaba.
+        var (boton, x) = (new object(), -1.0);
+        Resorte.Animar((boton, "x"), 10, v => x = v, desde: 0);
+        for (var i = 0; i < 300; i++) Resorte.Paso(1 / 60.0);
+        GC.Collect();
+        Resorte.Animar((boton, "x"), 20, v => x = v);
+        Resorte.Paso(1 / 60.0);
+        Assert.InRange(x, 10, 12);
+        GC.KeepAlive(boton);
+    }
+
+    // Vacía y sin leer se veían iguales: la ventana escondía al cliente y el cartel decía «Todos OK».
+    [Fact] public async Task Arr_21_la_carpeta_que_no_se_puede_leer_no_esta_vacia()
+    {
+        var raiz = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            Task<Revision> Ahora(string cliente) => Rev(cliente, 10, Lee([]), new Memoria(Path.Combine(raiz, "m.json")));
+            var perez = OtroCliente(raiz, "PEREZ JUAN", Gomez);
+            var mes = Mes(perez);
+            Directory.Delete(mes, true);
+            // ponytail-keep: una carpeta que lleva a sí misma no la puede recorrer nadie. Negarle el permiso no sirve: por SSH, con una cuenta
+            // de administrador, Windows la deja leer igual y la prueba fallaba con el arreglo puesto.
+            Process.Start(new ProcessStartInfo("cmd", $"/c mklink /J \"{mes}\" \"{mes}\"") { CreateNoWindow = true })!.WaitForExit();
+            Assert.StartsWith("no lo pude leer: ", Assert.Single((await Ahora(perez)).ParaMirar));
+            Directory.Delete(mes);
+            OtroCliente(raiz, "PEREZ JUAN", Gomez);
+            var r = await Ahora(perez);
+            Assert.NotNull(r.Nomina);
+            Assert.Empty(r.ParaMirar); // cuando vuelve, se olvida
+            // Y la carpeta misma del cliente: acá, un archivo en su lugar.
+            var otro = Path.Combine(raiz, "OTRO");
+            File.WriteAllText(otro, "");
+            Assert.StartsWith("no lo pude leer: ", Assert.Single((await Ahora(otro)).ParaMirar));
+        }
+        finally { Directory.Delete(raiz, true); }
+    }
 }
