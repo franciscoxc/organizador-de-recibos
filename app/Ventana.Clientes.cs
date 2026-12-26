@@ -769,15 +769,20 @@ public partial class Ventana
         }
     }
 
-    // La carpeta de los clientes la elige cada PC una vez y queda guardada en ella: la ruta del estudio no va en el
-    // código, que es público. Si la ruta nombra un año, para otro año se busca la misma con ese año. Esperada es
-    // la que se buscó (null si nunca se eligió ninguna).
+    // Donde guarda el estudio las carpetas de los clientes: la de la primera vez, si está. En otra PC hay que elegirla.
+    const string RaizDelEstudio = @"Z:\ASESORES TRIBUTARIOS CARPETAS\0 - ASESORES TRIBUTARIOS 2026";
+
+    // La carpeta de los clientes la elige cada PC una vez y queda guardada en ella; hasta entonces, la del estudio. Si la
+    // ruta nombra un año, para otro año se busca la misma con ese año. Esperada es la que se buscó (null si no se eligió
+    // ninguna y no está la del estudio).
     (string? Raiz, string? Esperada) RaizClientes(int anio)
     {
         var elegida = raizElegida;
         if (elegida is null)
             try { elegida = File.ReadAllText(RaizFile).Trim(); }
             catch { } // nunca se eligió
+        // Se pregunta por la de arriba, que no cambia con el año: en enero, sin la del año nuevo, tiene que decir cuál falta.
+        if (string.IsNullOrWhiteSpace(elegida) && Directory.Exists(Path.GetDirectoryName(RaizDelEstudio))) elegida = RaizDelEstudio;
         if (string.IsNullOrWhiteSpace(elegida)) return (null, null);
         var delAnio = Clientes.RaizDelAnio(elegida, anio);
         return (Directory.Exists(delAnio) ? delAnio : null, delAnio);

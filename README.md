@@ -219,7 +219,8 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
 - Las nóminas leídas también quedan guardadas en esa PC, para las tres pestañas.
   Si el estudio cambia una (otra fecha de modificación u otro tamaño) o agrega
   otra, se lee de nuevo.
-- La carpeta de los clientes se elige una sola vez y queda guardada en esa PC.
+- La primera vez, la app usa la carpeta de trabajo del estudio, si esa PC la tiene.
+  En otra se elige una sola vez y queda guardada.
   Puede ser la de un grupo («A PERSONAS FISICAS 2026») o la de más arriba del
   estudio: la app baja sola por las carpetas que nombran el año del mes elegido y
   junta a todos, personas físicas y jurídicas. Si la ruta elegida nombra el año,
