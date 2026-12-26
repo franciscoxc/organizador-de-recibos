@@ -299,8 +299,8 @@ cada mes una planilla con los empleados de cada uno. En la pestaña Clientes,
 
 En la pestaña **Descargas**, la app mira una carpeta de esta PC donde se bajan,
 como vengan, los recibos firmados de cualquier cliente (las fotos de WhatsApp,
-los PDF). La carpeta se elige una vez con la carpetita de arriba, y la flecha en
-círculo la vuelve a mirar.
+los PDF). Es la «Descargas» de Windows, hasta que se elige otra con la carpetita
+de arriba. La flecha en círculo la vuelve a mirar.
 
 - Lee cada archivo y encuentra de qué cliente, mes y empleado es cada recibo: el
   mes, por el período del recibo; el año, el último en que pasó ese mes antes de

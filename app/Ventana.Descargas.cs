@@ -36,6 +36,9 @@ public partial class Ventana
     {
         try { carpetaDescargas = File.ReadAllText(DescargasFile).Trim() is { Length: > 0 } c ? c : null; }
         catch { } // nunca se eligió
+        // Hasta que se elija otra, la Descargas de Windows. Se la pregunta a Windows porque puede estar en otro disco, no en el perfil.
+        try { carpetaDescargas ??= Windows.Storage.UserDataPaths.GetDefault().Downloads; }
+        catch { } // Windows no la dice: se pide que la elijan
         TituloDescargas();
         reDescargas.Click += (_, _) =>
         {
@@ -61,7 +64,9 @@ public partial class Ventana
 
     void TituloDescargas()
     {
-        descargasTitulo.Text = carpetaDescargas is null ? "Descargas" : Path.GetFileName(carpetaDescargas.TrimEnd('\\', '/')) is { Length: > 0 } n ? n : carpetaDescargas;
+        var nombre = Path.GetFileName(carpetaDescargas?.TrimEnd('\\', '/'));
+        // La de Windows se llama «Downloads» en el disco, y el Explorador la muestra como «Descargas».
+        descargasTitulo.Text = nombre is null or "Downloads" ? "Descargas" : nombre.Length > 0 ? nombre : carpetaDescargas;
         cambiarDescargas.ToolTip = carpetaDescargas is null ? "Elegir la carpeta de descargas" : $"Carpeta de descargas: {carpetaDescargas}\nTocala para elegir otra.";
         AutomationProperties.SetHelpText(cambiarDescargas, (string)cambiarDescargas.ToolTip);
         guardarDescargasTexto.Text = TextoGuardarDescargas;
