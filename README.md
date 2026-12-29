@@ -16,15 +16,10 @@ de los clientes de InfoControl.
 - Un PDF por empleado y mes, con el nombre `APELLIDO NOMBRE MM AAAA.pdf`
   (por ejemplo `PEREZ JUAN 07 2026.pdf`). Si dos empleados se llaman igual,
   cada archivo lleva además el CUIL.
-- Si está marcada la casilla «Estampar las iniciales en la firma», las iniciales
-  del empleado sobre «FIRMA DEL EMPLEADO» (por ejemplo `P.J.`), en negro y con
-  Segoe Print, la letra manuscrita que trae Windows. Si un recibo ocupa dos hojas,
-  quedan juntas en el mismo PDF y las dos llevan las iniciales. La casilla
-  recuerda cómo la dejaste.
-- Uno con todos juntos, `EMPLEADOR RECIBOS FIRMADOS MM AAAA.pdf` (sin
-  «FIRMADOS» si no llevan iniciales), en el orden en que vinieron. Si ya existe y
-  tiene a todos, no se toca; si le falta alguien, se le suma al final, sin
-  cambiar lo que tenía.
+- Si un recibo ocupa dos hojas, quedan juntas en el mismo PDF.
+- Uno con todos juntos, con el nombre del empleador y el mes, en el orden en que
+  vinieron. Si ya existe y tiene a todos, no se toca; si le falta alguien, se le
+  suma al final, sin cambiar lo que tenía.
 - Todo dentro de una carpeta con el nombre del empleador, al lado de los PDF
   originales.
 - Nunca reemplaza un recibo: si ya estaba separado, lo deja como está y lo
@@ -131,7 +126,7 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   puede ser un segundo recibo mal leído. En Descargas, donde todavía no se sabe de
   qué cliente es la hoja, alcanza con que traiga un CUIL y diga de qué mes es.
 - En el mes del aguinaldo, quien tiene los dos recibos lleva dos renglones, el del
-  sueldo y el del aguinaldo, cada uno con su firma, sus iniciales y su PDF. La app
+  sueldo y el del aguinaldo, cada uno con su firma y su PDF. La app
   distingue la foto de cada uno por lo que dice («SAC», «segundo semestre») y, si
   eso no se lee, por los importes de los recibos sin firmar.
 - Un papel que nombra a un empleado y no es su recibo firmado no cuenta: una
@@ -168,8 +163,7 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   con su raya gris, y el día que aparece la carpeta vuelven a la lista. También
   los que no tienen ningún firmado ni ese mes ni el anterior: el estudio les
   liquida los sueldos pero no les junta las firmas. Apenas mandan uno, vuelven a
-  la lista. Para trabajar con uno igual (por ejemplo, para firmarle los recibos
-  con las iniciales), su ojo lo muestra en ese mes.
+  la lista. Para trabajar con uno igual, su ojo lo muestra en ese mes.
 - Al tocar un cliente, a la derecha se abre un panel con sus empleados y los
   archivos en los que no encontró a nadie de la nómina (una baja, un DNI, una foto
   ilegible). Se abre también mientras se lo está leyendo, y dice por dónde va.
@@ -208,11 +202,7 @@ tenga su recibo firmado en «RECIBOS FIRMADOS <MES>».
   esa carpeta, la misma foto u otra de la misma constancia, no la guarda otra vez:
   para saberlo, lee lo que hay ahí (una sola vez). La constancia de ARCA tal cual, con
   su texto, es la sin firmar: esa no se guarda. El original queda donde está.
-- Si un cliente no mandó ningún recibo firmado, el panel lo avisa y ofrece
-  armarlos todos con las iniciales del estudio sobre los recibos originales. Es
-  un último recurso, para cuando ya no hay tiempo de volver a pedirlos: cada uno
-  se puede mirar antes de guardar, van al consolidado como los demás, y en la
-  lista quedan como «con iniciales».
+- Si un cliente no mandó ningún recibo firmado, el panel lo avisa.
 - Lo leído se recuerda: la segunda revisión lee solo lo nuevo. Y lo que ya pasó
   por la lectura a fondo no se vuelve a intentar, tampoco en una copia del mismo
   archivo con otro nombre.
@@ -241,15 +231,9 @@ clic:
   empleados se llaman igual, cada archivo lleva su CUIL.
 - Las hojas de un PDF escaneado con varios recibos (Adobe Scan, un escáner) se
   separan igual que las fotos, aunque el PDF traiga su propio texto.
-- Las iniciales del estudio, solo en los recibos que elijas, entre los que no
-  volvieron firmados: una copia del recibo sin firmar con las iniciales, en la
-  carpeta de los firmados. En la lista quedan como «con iniciales», no como
-  firmados.
 - El consolidado, `CLIENTE RECIBOS FIRMADOS MM AAAA.pdf`: todos los recibos que
   firmaron los empleados, en un PDF, derechos y con contraste (un PDF hecho en la
-  computadora va tal cual). Las copias con iniciales también van, marcadas por
-  dentro: la revisión siguiente las sigue contando «con iniciales», y si después
-  llega el firmado, se suma al final. Una hoja con dos
+  computadora va tal cual). Una hoja con dos
   recibos va una sola vez, un recibo de dos hojas va entero, y un escaneo, con sus
   hojas en el orden en que vino. Primero van los sueldos y después los aguinaldos.
   Si ya existe y tiene a todos, no se toca. Si le falta alguien (una foto que
