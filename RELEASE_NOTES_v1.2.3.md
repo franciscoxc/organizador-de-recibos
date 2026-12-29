@@ -1,9 +1,5 @@
 # Organizador de Recibos v1.2.3
 
-- **La opción de emergencia arma también el unificado.** Las copias con las iniciales del estudio van al
-  consolidado (`CLIENTE RECIBOS FIRMADOS MM AAAA.pdf`) como los demás recibos, marcadas por dentro: en la
-  revisión siguiente siguen contando «con iniciales», y si después llega el firmado, se suma al final. La
-  vista previa del consolidado ya muestra esas hojas con las iniciales.
 - **Un PDF sin firmar copiado tal cual a la carpeta de los firmados ya no cuenta como firmado.** Daba a
   todos por firmados y el consolidado salía con los recibos sin firmar. Ahora el panel avisa que es una
   copia.
