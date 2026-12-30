@@ -1,5 +1,18 @@
 # Organizador de Recibos
 
+<p align="center">
+  <a href="https://franxc.com/organizador-recibos/">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="assets/clasificadora-quieta.png">
+      <img src="assets/clasificadora.webp" alt="Una máquina a manija reparte los recibos de sueldo, cada uno en el casillero de su empleado.">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/franciscoxc/organizador-de-recibos/releases/latest/download/Organizador.de.Recibos.x64.exe"><img src="https://img.shields.io/badge/Descargar-Organizador%20de%20Recibos%20para%20Windows-0A84FF?style=for-the-badge" alt="Descargar Organizador de Recibos para Windows"></a>
+</p>
+
 **[Descargar para Windows x64](https://github.com/franciscoxc/organizador-de-recibos/releases/download/v1.2.13/Organizador.de.Recibos.x64.exe)** · [Windows ARM64](https://github.com/franciscoxc/organizador-de-recibos/releases/download/v1.2.13/Organizador.de.Recibos.arm.exe)
 
 Organizador de Recibos es una app para Windows que toma los PDF con los recibos
